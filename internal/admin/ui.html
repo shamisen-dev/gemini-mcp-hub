@@ -896,6 +896,34 @@
     .mincho-ruler { display: none; }
     .sub-page { padding: 8px 20px 24px; }
   }
+  /* ===== 首次启动 3 步小白引导向导 ===== */
+  .ob-backdrop {
+    position: fixed; inset: 0; z-index: 950;
+    background: rgba(15, 23, 42, .42); backdrop-filter: blur(8px);
+    display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .ob-backdrop.open { display: flex; }
+  .ob-card {
+    width: 100%; max-width: 560px; border-radius: 22px;
+    background: var(--surface, #fff); color: var(--ink, #1e293b);
+    border: 1px solid var(--border, rgba(148,163,184,.3));
+    box-shadow: 0 24px 64px rgba(15,23,42,.22); padding: 26px 28px 22px;
+  }
+  .ob-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .ob-title { font-size: 18px; font-weight: 800; letter-spacing: -.01em; }
+  .ob-steps { display: flex; gap: 8px; margin-bottom: 18px; }
+  .ob-step-pill {
+    flex: 1; text-align: center; font-size: 12px; font-weight: 600; padding: 7px 6px;
+    border-radius: 999px; background: rgba(148,163,184,.14); color: var(--muted, #64748b);
+  }
+  .ob-step-pill.active { background: var(--accent, #2563eb); color: #fff; }
+  .ob-step-pill.done { background: rgba(22,163,74,.14); color: #15803d; }
+  .ob-body { font-size: 13.5px; line-height: 1.65; min-height: 118px; }
+  .ob-note {
+    margin-top: 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px;
+    background: rgba(59,130,246,.08); color: var(--ink, #1e293b);
+  }
+  .ob-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; gap: 10px; }
 </style>
 </head>
 <body data-theme="windchime">
@@ -1027,12 +1055,20 @@
           <button class="sw" id="swDisableShell" onclick="togglePolicy('disableShell')"></button>
         </div>
         <div class="sw-row">
+          <div><div style="font-size:13.5px;font-weight:700">通知免打扰</div><div style="font-size:12px;color:var(--ink2)">关闭后台任务完成/失败/超时时的右下角气球通知</div></div>
+          <button class="sw" id="swDisableNotifications" onclick="togglePolicy('disableNotifications')"></button>
+        </div>
+        <div class="sw-row">
           <div><div style="font-size:13.5px;font-weight:700">允许前台物理键鼠</div><div style="font-size:12px;color:var(--ink2)">保持关闭即可零干扰后台执行</div></div>
           <button class="sw" id="swForeground" onclick="togglePolicy('allowForegroundInput')"></button>
         </div>
         <div class="sw-row">
           <div><div style="font-size:13.5px;font-weight:700">自动确认网页工具弹窗</div><div style="font-size:12px;color:var(--ink2)">配合极速模式减少手动点击</div></div>
           <button class="sw" id="swAutoApprove" onclick="togglePolicy('autoApproveWeb')"></button>
+        </div>
+        <div class="sw-row">
+          <div><div style="font-size:13.5px;font-weight:700">拦截浏览器访问内网</div><div style="font-size:12px;color:var(--ink2)">阻止 browser_control 打开回环/私网/链路本地地址（白名单写在 browserAllowedHosts）</div></div>
+          <button class="sw" id="swBrowserBlockPrivate" onclick="togglePolicy('browserBlockPrivate')"></button>
         </div>
         <div class="sw-row">
           <div><div style="font-size:13.5px;font-weight:700">开机自动启动</div><div style="font-size:12px;color:var(--ink2)">后台静默托盘常驻</div></div>
@@ -2121,6 +2157,13 @@ function renderMediaFilterBar() {
         <button class="mf-chip ${toolFilter === "custom" ? "active" : ""}" onclick="setToolFilter('custom')"><span class="dot" style="background:var(--accent)"></span><span>自定义</span><span class="cnt">${cusCnt}</span></button>
       </div>
       <div class="mf-right">
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="applyToolPreset('writing')" title="日常文件模式：只保留读写文件/搜索/记忆等轻量工具，省 Token 更安全">日常文件</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="applyToolPreset('coding')" title="编程开发模式：保留文件、搜索、Git 与常用开发工具，关闭桌面/浏览器/媒体预览">编程开发</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="applyToolPreset('full')" title="全功能模式：启用全部内置与自定义工具">全功能</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="exportConfigBundle()" title="导出配置包 JSON（不含 secretPath/Token/API Key，可选是否含记忆）">导出配置</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="importConfigBundle()" title="导入配置包 JSON（先预览再应用，保留本机密钥并自动备份）">导入配置</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="restoreLastBackup()" title="恢复最近一次导入前或恢复前自动保存的备份">恢复备份</button>
+        <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="openOnboardingWizard()" title="重新打开首次使用 3 步引导向导">新手引导</button>
         <button class="pill-btn primary" style="height:28px;padding:0 12px;font-size:12px" onclick="openCustomToolModal()">+ 新建自定义工具</button>
       </div>
     `;
@@ -2497,6 +2540,62 @@ async function toggleToolEnabled(name, enabled) {
     loadStatus();
   } catch (e) { toast(e.message, true); }
 }
+async function applyToolPreset(preset) {
+  try {
+    const res = await api("/api/tools/preset", "POST", { preset });
+    toast(`已应用工具预设：${preset}（${res.enabledCount ?? ""} 个可用，刷新 Gemini 页面后生效）`);
+    await loadTools();
+    loadStatus();
+  } catch (e) { toast(e.message, true); }
+}
+async function exportConfigBundle() {
+  try {
+    const includeMemory = confirm("导出配置包是否包含本地记忆（memory/*.md）？\n\n点击“确定”：包含设置 + 项目列表 + 记忆（记忆内容原样导出，请勿分享含隐私文本的文件）。\n点击“取消”：仅导出设置 + 项目列表（不含记忆）。");
+    const urlPath = includeMemory ? "/api/config/export" : "/api/config/export?includeMemory=0";
+    const res = await fetch(urlPath, { method: "GET" });
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "gemini-mcp-hub-bundle.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(includeMemory ? "已导出配置包（含记忆，不含密钥/Token）" : "已导出配置包（仅设置与项目，不含记忆/密钥）");
+  } catch (e) { toast(e.message, true); }
+}
+async function restoreLastBackup() {
+  if (!confirm("确定恢复最近一次导入前或恢复前自动保存的备份吗？\n这将覆盖当前的停用工具列表、项目列表及备份中的记忆文件。")) return;
+  try {
+    const res = await api("/api/config/restore-backup", "POST", {});
+    toast(`已恢复备份：${res.restored || ""}`);
+    await loadTools();
+    loadStatus();
+  } catch (e) { toast("恢复失败：" + e.message, true); }
+}
+async function importConfigBundle() {
+  const inp = document.createElement("input");
+  inp.type = "file";
+  inp.accept = ".json,application/json";
+  inp.onchange = async () => {
+    const file = inp.files && inp.files[0];
+    if (!file) return;
+    try {
+      const bundle = JSON.parse(await file.text());
+      const prev = await api("/api/config/import", "POST", { mode: "preview", bundle });
+      const warnText = (prev.warnings && prev.warnings.length) ? `\n注意：\n- ${prev.warnings.join("\n- ")}` : "";
+      const ok = confirm(`预览配置包：\n- 停用工具数：${prev.disabledTools}\n- 记忆条目数：${prev.memoryKeys}\n- 项目数：${(prev.projects || []).length}${warnText}\n\n点击“确定”执行【合并导入】（保留本机密钥），点击“取消”放弃。`);
+      if (!ok) return;
+      await api("/api/config/import", "POST", { mode: "merge", bundle });
+      toast("配置包已合并导入（已保留本机现有密钥）");
+      await loadTools();
+      loadStatus();
+    } catch (e) { toast("导入失败：" + e.message, true); }
+  };
+  inp.click();
+}
 async function runToolTest(name) {
   const args = {};
   document.querySelectorAll(".tool-test-arg").forEach(inp => {
@@ -2842,8 +2941,11 @@ function renderDrawer() {
   document.getElementById("swWorkspaceLock").classList.toggle("on", statusData.workspaceLock !== false);
   document.getElementById("swReadOnly").classList.toggle("on", !!statusData.readOnlyMode);
   document.getElementById("swDisableShell").classList.toggle("on", !!statusData.disableShell);
+const swNotif = document.getElementById("swDisableNotifications");
+if (swNotif) swNotif.classList.toggle("on", !!statusData.disableNotifications);
   document.getElementById("swForeground").classList.toggle("on", !!statusData.allowForegroundInput);
   document.getElementById("swAutoApprove").classList.toggle("on", !!statusData.autoApproveWeb);
+  document.getElementById("swBrowserBlockPrivate").classList.toggle("on", statusData.browserBlockPrivate !== false);
   document.getElementById("swAutostart").classList.toggle("on", !!statusData.autostart);
   document.getElementById("sysRuntimeInfo").textContent =
     `内存 ${Number(statusData.memAllocMB || 0).toFixed(1)} MB · 运行 ${fmtUp(statusData.uptimeSec)}`;
@@ -2868,7 +2970,7 @@ function renderDrawer() {
   rBox.innerHTML = rlist.map(r => `
     <div class="d-row">
       <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(r)}</span>
-      <button class="d-mini-btn danger" onclick="removeRoot(${JSON.stringify(r)})">移除</button>
+      <button class="d-mini-btn danger" onclick="removeRoot(${esc(JSON.stringify(r))})">移除</button>
     </div>`).join("");
 }
 
@@ -2883,7 +2985,7 @@ async function setExecMode(m) {
   } catch (e) { toast(e.message, true); }
 }
 async function togglePolicy(key) {
-  const next = !(key === "workspaceLock" ? statusData.workspaceLock !== false : !!statusData[key]);
+  const next = !(key === "workspaceLock" ? statusData.workspaceLock !== false : key === "browserBlockPrivate" ? statusData.browserBlockPrivate !== false : !!statusData[key]);
   try {
     await api("/api/policy", "POST", { [key]: next });
     statusData[key] = next;
@@ -3098,6 +3200,104 @@ Promise.all([loadStatus(), loadProjects(), loadLogs(), loadWorkflowUI()]);
 setInterval(loadStatus, 4000);
 setInterval(loadWorkflowUI, 1800);
 setInterval(() => { if (curView === "logs") loadLogs(); }, 3000);
+
+// ===== 首次启动 3 步小白引导向导 =====
+let obStep = 1;
+const OB_KEY = "gmh_onboarded_v1";
+function openOnboardingWizard() {
+  obStep = 1;
+  renderOnboardingStep();
+  const el = document.getElementById("obBackdrop");
+  if (el) el.classList.add("open");
+}
+function closeOnboardingWizard(markDone) {
+  if (markDone) { try { localStorage.setItem(OB_KEY, "1"); } catch (e) {} }
+  const el = document.getElementById("obBackdrop");
+  if (el) el.classList.remove("open");
+}
+function renderOnboardingStep() {
+  const pills = [1, 2, 3].map(i => {
+    const cls = i === obStep ? "active" : (i < obStep ? "done" : "");
+    const names = { 1: "1. 选工作文件夹", 2: "2. 安全模式", 3: "3. 复制接入地址" };
+    return `<div class="ob-step-pill ${cls}">${names[i]}</div>`;
+  }).join("");
+  document.getElementById("obSteps").innerHTML = pills;
+  const body = document.getElementById("obBody");
+  const prevBtn = document.getElementById("obPrevBtn");
+  const nextBtn = document.getElementById("obNextBtn");
+  prevBtn.style.visibility = obStep === 1 ? "hidden" : "visible";
+  nextBtn.textContent = obStep === 3 ? "完成并开始使用" : "下一步";
+  if (obStep === 1) {
+    body.innerHTML = `<b>Gemini 只能看到你允许的文件夹</b>，不会碰电脑上的其他文件。<div class="ob-note">✅ 默认已启用安全的 <code>workspace</code> 目录，你可以直接点“下一步”，也可以稍后在「项目工作区」里添加你的常用文件夹。</div>`;
+  } else if (obStep === 2) {
+    body.innerHTML = `<b>选择日常使用模式（默认最安全）：</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="pill-btn primary" onclick="applyToolPreset('writing');toast('已切换到：日常文件模式（最安全、省 Token）')">日常文件（推荐）</button>
+      <button class="pill-btn" onclick="applyToolPreset('coding');toast('已切换到：编程开发模式')">编程开发</button>
+      <button class="pill-btn" onclick="applyToolPreset('full');toast('已切换到：全功能模式')">全功能</button>
+    </div><div class="ob-note">默认关闭终端执行权限、锁定前台键鼠，误删会进入回收站并支持 <code>undo_last_edit</code> 一键撤销。</div>`;
+  } else {
+    body.innerHTML = `<b>最后一步：连接体检 + 接入 Gemini</b><div id="obHealthBox" class="ob-note" style="margin-bottom:10px">正在检测本地服务与隧道状态…</div><ol style="margin:8px 0 0 18px;padding:0">
+      <li>点击下方「复制接入地址」按钮</li>
+      <li>打开 Gemini → 设置 → 关联应用 → 自定义</li>
+      <li>粘贴保存，回到对话发送“帮我看看工作区有什么”即可验证</li>
+    </ol><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="pill-btn primary" onclick="copyEndpointFromWizard()">复制公网接入点</button>
+      <button class="pill-btn" onclick="runOnboardingHealthCheck()">重新体检</button>
+    </div>`;
+    runOnboardingHealthCheck();
+  }
+}
+async function runOnboardingHealthCheck() {
+  const box = document.getElementById("obHealthBox");
+  if (!box) return;
+  try {
+    const st = await api("/api/status");
+    const ep = st.endpoint || "";
+    const toolCnt = st.toolCount ?? "?";
+    const shellTxt = st.disableShell ? "已关闭终端（安全）" : "已开启终端";
+    const notifTxt = st.disableNotifications ? "免打扰" : "已开启提醒";
+    let epLine = ep ? "✅ 公网接入点已配置" : "⚠️ 尚未配置公网隧道地址（请先在主页填入 Cloudflare 网址）";
+    if (ep && st.tunnel && st.tunnel.connected === false) {
+      epLine += "（⚠️ 隧道当前未连接）";
+    }
+    box.innerHTML = `✅ 本地星枢运行正常（${toolCnt} 个工具可用）<br>${epLine}<br>🛡️ 终端权限：${shellTxt} · 通知：${notifTxt}`;
+  } catch (e) {
+    box.innerHTML = `⚠️ 体检失败：${e.message}`;
+  }
+}
+async function copyEndpointFromWizard() {
+  try {
+    const data = await api("/api/endpoint");
+    const ep = data.endpoint || data.url || "";
+    if (!ep) { toast("暂未配置公网隧道地址，请先在主页填入 Cloudflare 网址", true); return; }
+    await navigator.clipboard.writeText(ep);
+    toast("已复制完整公网接入地址！");
+  } catch (e) { toast("复制失败：" + e.message, true); }
+}
+function obNext() {
+  if (obStep < 3) { obStep++; renderOnboardingStep(); }
+  else { closeOnboardingWizard(true); toast("引导完成，随时可在右上角重新查看"); }
+}
+function obPrev() {
+  if (obStep > 1) { obStep--; renderOnboardingStep(); }
+}
+try {
+  if (!localStorage.getItem(OB_KEY)) { setTimeout(openOnboardingWizard, 600); }
+} catch (e) {}
 </script>
+<div class="ob-backdrop" id="obBackdrop" onclick="if(event.target===this)closeOnboardingWizard(false)">
+  <div class="ob-card">
+    <div class="ob-head">
+      <div class="ob-title">欢迎使用 Gemini MCP Hub（3 步上手）</div>
+      <button class="pill-btn" style="height:28px;padding:0 10px;font-size:12px" onclick="closeOnboardingWizard(true)">跳过</button>
+    </div>
+    <div class="ob-steps" id="obSteps"></div>
+    <div class="ob-body" id="obBody"></div>
+    <div class="ob-foot">
+      <button class="pill-btn" id="obPrevBtn" onclick="obPrev()">上一步</button>
+      <button class="pill-btn primary" id="obNextBtn" onclick="obNext()">下一步</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>

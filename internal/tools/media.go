@@ -28,7 +28,7 @@ func (b *Bundle) registerMediaTools(s *mcp.Server) {
 			"include_audit": schemaBool("Run local pixel + offline WinRT OCR visual_audit (default true; set false for instant link-only publish)"),
 			"max_ocr_lines": schemaInt("Max OCR text lines returned per frame in visual_audit (default 40, max 120)"),
 		}, []string{"path"}),
-		Annotations: readOnlyAnnot("Inspect & preview local image/video/media"),
+		Annotations: readOnlyAnnot("检查并预览本地图片/视频/媒体"),
 		Handler:     b.handlePreviewMedia,
 	})
 }

@@ -23,7 +23,7 @@ import (
 
 const (
 	ServerName    = "Gemini MCP Hub"
-	ServerVersion = "2.0.0"
+	ServerVersion = "2.5.0"
 	ProtocolVer   = "2025-03-26"
 )
 
@@ -312,24 +312,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfgMgr.Get()
 	payload := map[string]any{
-		"ok":           true,
-		"service":      "gemini-mcp-hub",
-		"name":         ServerName,
-		"version":      ServerVersion,
-		"runtime":      "go-native",
-		"uptimeSec":    int64(time.Since(s.startTime).Seconds()),
-		"toolCount":    s.ToolCount(),
-		"readOnlyMode": cfg.ReadOnlyMode,
-		"disableShell": cfg.DisableShell,
-		"allowedRoots": cfg.AllowedRoots,
-		"adminPort":    cfg.AdminPort,
-	}
-	if s.healthExtras != nil {
-		for k, v := range s.healthExtras() {
-			payload[k] = v
-		}
+		"ok":        true,
+		"service":   "gemini-mcp-hub",
+		"name":      ServerName,
+		"version":   ServerVersion,
+		"runtime":   "go-native",
+		"uptimeSec": int64(time.Since(s.startTime).Seconds()),
+		"toolCount": s.ToolCount(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(payload)

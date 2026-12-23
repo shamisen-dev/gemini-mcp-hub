@@ -256,6 +256,9 @@ func (a *Server) runCustomTool(ctx context.Context, spec CustomToolSpec, args ma
 	cfg := a.cfgMgr.Get()
 
 	if spec.Runner == "http" {
+		if cfg.ReadOnlyMode && spec.HTTPMethod != http.MethodGet && spec.HTTPMethod != http.MethodHead {
+			return mcp.ErrorResult("当前已开启「只读模式」，自定义 HTTP 工具仅允许 GET/HEAD 请求"), nil
+		}
 		targetURL := renderTemplate(spec.Command, args)
 		if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
 			return mcp.ErrorResult("HTTP 工具 URL 必须以 http:// 或 https:// 开头"), nil
@@ -289,6 +292,9 @@ func (a *Server) runCustomTool(ctx context.Context, spec CustomToolSpec, args ma
 		return res, nil
 	}
 
+	if cfg.ReadOnlyMode {
+		return mcp.ErrorResult("当前已开启「只读模式」，自定义脚本工具已暂停执行"), nil
+	}
 	if cfg.DisableShell {
 		return mcp.ErrorResult("当前已开启「禁用终端命令」，自定义脚本工具已暂停执行"), nil
 	}
@@ -312,8 +318,17 @@ func (a *Server) runCustomTool(ctx context.Context, spec CustomToolSpec, args ma
 		workDir = cfg.DefaultWorkspaceDir
 	}
 	if workDir != "" {
-		if fi, err := os.Stat(workDir); err == nil && fi.IsDir() {
-			cmd.Dir = workDir
+		resolvedDir, err := a.guard.ResolvePath(workDir, false)
+		if err != nil {
+			return mcp.ErrorResult("工作目录被安全策略拒绝：" + err.Error()), nil
+		}
+		if fi, err := os.Stat(resolvedDir); err == nil {
+			if !fi.IsDir() {
+				return mcp.ErrorResult("工作目录不是文件夹：" + resolvedDir), nil
+			}
+			cmd.Dir = resolvedDir
+		} else {
+			return mcp.ErrorResult("工作目录不存在：" + resolvedDir), nil
 		}
 	}
 

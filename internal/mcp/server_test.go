@@ -59,8 +59,8 @@ func TestMCPCoreWorkflowAndSecurity(t *testing.T) {
 	bundle.RegisterAll(srv)
 	defer bundle.Shutdown()
 
-	if srv.ToolCount() != 34 {
-		t.Fatalf("expected 34 tools, got %d", srv.ToolCount())
+	if srv.ToolCount() != 35 {
+		t.Fatalf("expected 35 tools, got %d", srv.ToolCount())
 	}
 
 	ts := httptest.NewServer(srv.Handler())
@@ -95,7 +95,7 @@ func TestMCPCoreWorkflowAndSecurity(t *testing.T) {
 	// 2. tools/list
 	listRes := callRPC("tools/list", map[string]any{})
 	toolsArr := listRes["result"].(map[string]any)["tools"].([]any)
-	if len(toolsArr) != 34 {
+	if len(toolsArr) != 35 {
 		t.Fatalf("tools/list returned %d tools", len(toolsArr))
 	}
 

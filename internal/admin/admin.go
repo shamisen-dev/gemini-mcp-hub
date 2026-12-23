@@ -22,6 +22,7 @@ import (
 	"gemini-mcp-hub/internal/media"
 	"gemini-mcp-hub/internal/sandbox"
 	"gemini-mcp-hub/internal/security"
+	"gemini-mcp-hub/internal/tray"
 	"gemini-mcp-hub/internal/tunnel"
 )
 
@@ -100,6 +101,7 @@ func (a *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/status", a.handleStatus)
 	mux.HandleFunc("/api/tools", a.handleTools)
 	mux.HandleFunc("/api/tools/toggle", a.handleToolToggle)
+	mux.HandleFunc("/api/tools/preset", a.handleToolPreset)
 	mux.HandleFunc("/api/tools/custom/save", a.handleCustomToolSave)
 	mux.HandleFunc("/api/tools/custom/delete", a.handleCustomToolDelete)
 	mux.HandleFunc("/api/tools/custom/test", a.handleCustomToolTest)
@@ -148,6 +150,10 @@ func (a *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ui/progress/clear", a.handleWorkflowProgressClear)
 	mux.HandleFunc("/api/ui/choice/answer", a.handleWorkflowChoiceAnswer)
 	mux.HandleFunc("/api/open-extension-dir", a.handleOpenExtensionDir)
+	mux.HandleFunc("/api/open-console-window", a.handleOpenConsoleWindow)
+	mux.HandleFunc("/api/config/export", a.handleConfigExport)
+	mux.HandleFunc("/api/config/import", a.handleConfigImport)
+	mux.HandleFunc("/api/config/restore-backup", a.handleConfigRestoreBackup)
 	if a.media != nil {
 		mux.Handle("/v/", a.media)
 	}
@@ -158,8 +164,63 @@ func (a *Server) Handler() http.Handler {
 			http.Error(w, "Admin UI is loopback-only", http.StatusForbidden)
 			return
 		}
+		if !isAllowedAdminOrigin(r) {
+			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (a *Server) handleOpenConsoleWindow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	adminURL := "http://" + r.Host
+	reused, err := tray.OpenAppWindow(adminURL, 1180, 780)
+	if err != nil {
+		http.Error(w, "failed to open console window: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "url": adminURL, "reused": reused})
+}
+
+// isAllowedAdminOrigin blocks cross-site browser requests while allowing
+// same-origin requests, the bundled extension (chrome-extension://), and
+// non-browser clients such as curl that send neither Origin nor Sec-Fetch-Site.
+func isAllowedAdminOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if origin == "null" {
+			return false
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		if u.Scheme == "chrome-extension" {
+			return true
+		}
+		return u.Scheme == "http" && strings.EqualFold(u.Host, r.Host)
+	}
+	// Top-level navigations and iframe embeds (e.g. the extension opening /live)
+	// carry no Origin header. Safe methods cannot mutate state and their responses
+	// are not readable cross-origin without CORS, so allow them here.
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		ru, err := url.Parse(ref)
+		if err != nil || ru.Scheme != "http" || !strings.EqualFold(ru.Host, r.Host) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -194,10 +255,13 @@ func (a *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"autostart":            a.autostartOn.Load(),
 		"readOnlyMode":         cfg.ReadOnlyMode,
 		"disableShell":         cfg.DisableShell,
+		"disableNotifications": cfg.DisableNotifications,
 		"allowForegroundInput": cfg.AllowForegroundInput,
 		"workspaceLock":        cfg.WorkspaceLock,
 		"executionMode":        cfg.ExecutionMode,
 		"autoApproveWeb":       cfg.AutoApproveWeb,
+		"browserBlockPrivate":  cfg.BrowserBlockPrivate,
+		"browserAllowedHosts":  cfg.BrowserAllowedHosts,
 		"uiTheme":              cfg.UITheme,
 		"defaultWorkspaceDir":  cfg.DefaultWorkspaceDir,
 		"preventSleep":         cfg.PreventSleep,
@@ -278,6 +342,72 @@ func (a *Server) handleTools(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// handleToolPreset applies a one-click tool visibility preset by rewriting
+// DisabledTools. Presets: writing (read/write/search/memory only), coding
+// (desktop/browser/media tools off), full (everything on). Custom tools are
+// always kept enabled.
+func (a *Server) handleToolPreset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Preset string `json:"preset"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	preset := strings.ToLower(strings.TrimSpace(body.Preset))
+	all := a.mcpSrv.ListTools()
+	var disabled []string
+	switch preset {
+	case "full":
+		disabled = nil
+	case "writing":
+		allowed := map[string]bool{
+			"read_file": true, "write_file": true, "edit_file": true,
+			"find_files": true, "grep_search": true, "local_memory": true,
+			"undo_last_edit": true,
+		}
+		for _, t := range all {
+			if t.IsCustom || allowed[t.Name] {
+				continue
+			}
+			disabled = append(disabled, t.Name)
+		}
+	case "coding":
+		for _, t := range all {
+			switch t.Name {
+			case "desktop_input", "desktop_clipboard", "window_control", "sandbox_desktop", "browser_control", "preview_media":
+				disabled = append(disabled, t.Name)
+			}
+		}
+	default:
+		http.Error(w, "preset must be one of: writing, coding, full", http.StatusBadRequest)
+		return
+	}
+	if err := a.cfgMgr.Update(func(c *config.Config) {
+		c.DisabledTools = disabled
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	enabledCount := len(all) - len(disabled)
+	a.log.Info("admin", "Applied tool preset from Admin UI", map[string]any{
+		"preset":        preset,
+		"disabledCount": len(disabled),
+		"enabledCount":  enabledCount,
+	})
+	writeJSON(w, map[string]any{
+		"ok":            true,
+		"preset":        preset,
+		"disabledTools": disabled,
+		"enabledCount":  enabledCount,
+		"toolCount":     len(all),
+	})
+}
+
 func (a *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	level := r.URL.Query().Get("level")
 	contains := r.URL.Query().Get("q")
@@ -345,10 +475,12 @@ func (a *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ReadOnlyMode         *bool   `json:"readOnlyMode"`
 		DisableShell         *bool   `json:"disableShell"`
+		DisableNotifications *bool   `json:"disableNotifications"`
 		AllowForegroundInput *bool   `json:"allowForegroundInput"`
 		WorkspaceLock        *bool   `json:"workspaceLock"`
 		ExecutionMode        *string `json:"executionMode"`
 		AutoApproveWeb       *bool   `json:"autoApproveWeb"`
+		BrowserBlockPrivate  *bool   `json:"browserBlockPrivate"`
 		UITheme              *string `json:"uiTheme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -361,6 +493,9 @@ func (a *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.DisableShell != nil {
 			c.DisableShell = *body.DisableShell
+		}
+		if body.DisableNotifications != nil {
+			c.DisableNotifications = *body.DisableNotifications
 		}
 		if body.AllowForegroundInput != nil {
 			c.AllowForegroundInput = *body.AllowForegroundInput
@@ -377,6 +512,9 @@ func (a *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		if body.AutoApproveWeb != nil {
 			c.AutoApproveWeb = *body.AutoApproveWeb
 		}
+		if body.BrowserBlockPrivate != nil {
+			c.BrowserBlockPrivate = *body.BrowserBlockPrivate
+		}
 		if body.UITheme != nil {
 			switch strings.ToLower(strings.TrimSpace(*body.UITheme)) {
 			case "ukiyo", "mincho", "stained", "manga", "windchime", "ramune", "station":
@@ -392,10 +530,12 @@ func (a *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	a.log.Warn("admin", "Updated security policy via Admin UI", map[string]any{
 		"readOnlyMode":         cur.ReadOnlyMode,
 		"disableShell":         cur.DisableShell,
+		"disableNotifications": cur.DisableNotifications,
 		"allowForegroundInput": cur.AllowForegroundInput,
 		"workspaceLock":        cur.WorkspaceLock,
 		"executionMode":        cur.ExecutionMode,
 		"autoApproveWeb":       cur.AutoApproveWeb,
+		"browserBlockPrivate":  cur.BrowserBlockPrivate,
 	})
 	writeJSON(w, map[string]any{
 		"ok":                  true,
@@ -609,12 +749,12 @@ func (a *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请输入 Cloudflare Workers 隧道地址", http.StatusBadRequest)
 		return
 	}
-	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
+	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		http.Error(w, "隧道地址格式不正确，例如 https://gemini-mcp-relay.xxx.workers.dev", http.StatusBadRequest)
+	if err != nil || u.Host == "" || u.Scheme != "https" || u.User != nil {
+		http.Error(w, "隧道地址必须是 https:// 地址，例如 https://gemini-mcp-relay.xxx.workers.dev", http.StatusBadRequest)
 		return
 	}
 	baseURL := u.Scheme + "://" + u.Host
@@ -1006,7 +1146,7 @@ func (a *Server) handleSandboxLaunchBrowser(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	profileDir := filepath.Join(a.cfgMgr.DataDir(), "browser-profile")
-	pid, err := a.sandbox.LaunchChrome(bin, profileDir, 9222, body.URL)
+	pid, err := a.sandbox.LaunchChrome(bin, profileDir, a.cfgMgr.Get().ChromeDebugPort(), body.URL)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

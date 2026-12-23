@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -183,26 +182,6 @@ func main() {
 		},
 	})
 	defer trayIcon.Stop()
-
-	// Keep background memory footprint minimal on Windows
-	debug.SetGCPercent(25)
-	debug.SetMemoryLimit(24 << 20)
-	go func() {
-		time.Sleep(4 * time.Second)
-		debug.FreeOSMemory()
-		tools.TrimWorkingSet()
-		t := time.NewTicker(2 * time.Minute)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				debug.FreeOSMemory()
-				tools.TrimWorkingSet()
-			}
-		}
-	}()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

@@ -36,15 +36,23 @@ type Checkpoint struct {
 	Backup    string `json:"backup,omitempty"`
 }
 
-var sensitivePathFragments = []string{
-	`\.ssh\`,
-	`\.aws\`,
-	`\.gnupg\`,
-	`\google\chrome\user data\default\login data`,
-	`\google\chrome\user data\default\network\cookies`,
-	`\microsoft\edge\user data\default\login data`,
-	`\microsoft\edge\user data\default\network\cookies`,
-	`\.gemini\oauth_creds.json`,
+var sensitiveDirSegments = []string{
+	".ssh",
+	".aws",
+	".gnupg",
+	".kube",
+	".azure",
+}
+
+var sensitiveBrowserFiles = []string{
+	"login data",
+	"login data for account",
+	"cookies",
+	"local state",
+	"web data",
+	"logins.json",
+	"key4.db",
+	"cookies.sqlite",
 }
 
 var secretOutputPatterns = []*regexp.Regexp{
@@ -128,12 +136,8 @@ func (g *Guard) ResolvePath(raw string, requireWrite bool) (string, error) {
 	}
 
 	lower := strings.ToLower(filepath.ToSlash(resolved))
-	lowerWin := strings.ToLower(resolved)
-	for _, frag := range sensitivePathFragments {
-		fSlash := strings.ReplaceAll(frag, `\`, `/`)
-		if strings.Contains(lowerWin, frag) || strings.Contains(lower, fSlash) {
-			return "", fmt.Errorf("access to sensitive path is blocked: %s", raw)
-		}
+	if isSensitivePath(lower) {
+		return "", fmt.Errorf("access to sensitive path is blocked: %s", raw)
 	}
 
 	allowed := false
@@ -193,6 +197,40 @@ func isWithinDir(target, root string) bool {
 		r += string(os.PathSeparator)
 	}
 	return strings.HasPrefix(t, r)
+}
+
+func isSensitivePath(lowerSlashPath string) bool {
+	segments := strings.Split(lowerSlashPath, "/")
+	for _, seg := range segments {
+		for _, blocked := range sensitiveDirSegments {
+			if seg == blocked {
+				return true
+			}
+		}
+	}
+	if strings.Contains(lowerSlashPath, "/.gemini/oauth_creds.json") {
+		return true
+	}
+	if strings.HasSuffix(lowerSlashPath, "/.docker/config.json") {
+		return true
+	}
+	browserDir := strings.Contains(lowerSlashPath, "/google/chrome/user data/") ||
+		strings.Contains(lowerSlashPath, "/microsoft/edge/user data/") ||
+		strings.Contains(lowerSlashPath, "/chromium/user data/") ||
+		strings.Contains(lowerSlashPath, "/bravesoftware/brave-browser/user data/") ||
+		strings.Contains(lowerSlashPath, "/google-chrome/") ||
+		strings.Contains(lowerSlashPath, "/microsoft-edge/") ||
+		strings.Contains(lowerSlashPath, "/brave-browser/") ||
+		strings.Contains(lowerSlashPath, "/mozilla/firefox/")
+	if browserDir && len(segments) > 0 {
+		base := segments[len(segments)-1]
+		for _, blocked := range sensitiveBrowserFiles {
+			if base == blocked {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (g *Guard) CreateCheckpoint(targetPath, action string) (*Checkpoint, error) {

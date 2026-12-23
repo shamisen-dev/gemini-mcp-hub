@@ -190,9 +190,8 @@ func (a *Server) syncWorkspacePath(dir string, setDefault bool) {
 }
 
 func setExtCORS(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	// Cross-origin access is disabled; the bundled extension uses host_permissions.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 func (a *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {

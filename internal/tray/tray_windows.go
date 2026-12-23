@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -59,6 +60,11 @@ const (
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+
+	niifInfo    = 0x00000001
+	niifWarning = 0x00000002
+	niifError   = 0x00000003
 
 	imageIcon      = 1
 	lrLoadFromFile = 0x0010
@@ -161,6 +167,30 @@ func (t *Tray) UpdateTooltip(text string) {
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&t.nid)))
 }
 
+// ShowBalloon displays a Windows NIF_INFO balloon / toast notification from the active tray icon.
+func ShowBalloon(title, message string, flags uint32) {
+	activeTrayMu.Lock()
+	t := activeTray
+	activeTrayMu.Unlock()
+	if t == nil {
+		return
+	}
+	t.ShowBalloon(title, message, flags)
+}
+
+func (t *Tray) ShowBalloon(title, message string, flags uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hwnd == 0 {
+		return
+	}
+	copyUTF16(t.nid.SzInfoTitle[:], title)
+	copyUTF16(t.nid.SzInfo[:], message)
+	t.nid.DwInfoFlags = flags
+	t.nid.UFlags = nifInfo
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&t.nid)))
+}
+
 func (t *Tray) Stop() {
 	t.mu.Lock()
 	hwnd := t.hwnd
@@ -184,14 +214,27 @@ func copyUTF16(dst []uint16, s string) {
 	copy(dst, u16)
 }
 
-func openURL(u string) {
+func openURL(u string) error {
 	cmd := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", u)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	_ = cmd.Start()
+	return cmd.Start()
 }
 
-func openFloatingMonitor(adminURL string) {
-	liveURL := adminURL + "/live"
+// OpenAppWindow opens targetURL in a standalone Chrome/Edge app window (no address bar),
+// reusing an existing window with the same title if already open, and falling back to
+// the default browser if neither Chrome nor Edge is found.
+func OpenAppWindow(targetURL string, width, height int) (reused bool, err error) {
+	return openAppWindow(targetURL, width, height)
+}
+
+func openAppWindow(targetURL string, width, height int) (reused bool, err error) {
+	titleHint := "Gemini 本地星枢"
+	if strings.HasSuffix(targetURL, "/live") {
+		titleHint = "实时监视"
+	}
+	if focusExistingAppWindow(titleHint) {
+		return true, nil
+	}
 	candidates := []string{
 		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
 		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
@@ -199,16 +242,64 @@ func openFloatingMonitor(adminURL string) {
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 	}
+	winSize := fmt.Sprintf("--window-size=%d,%d", width, height)
 	for _, bin := range candidates {
 		if bin != "" {
-			if _, err := os.Stat(bin); err == nil {
-				cmd := exec.Command(bin, "--app="+liveURL, "--window-size=1080,760")
-				_ = cmd.Start()
-				return
+			if _, statErr := os.Stat(bin); statErr == nil {
+				cmd := exec.Command(bin, "--app="+targetURL, winSize)
+				if startErr := cmd.Start(); startErr == nil {
+					return false, nil
+				} else {
+					err = startErr
+				}
 			}
 		}
 	}
-	openURL(liveURL)
+	if fallbackErr := openURL(targetURL); fallbackErr != nil {
+		return false, fallbackErr
+	}
+	return false, nil
+}
+
+func focusExistingAppWindow(titleSubstr string) bool {
+	if titleSubstr == "" {
+		return false
+	}
+	user32 := syscall.NewLazyDLL("user32.dll")
+	procEnumWindows := user32.NewProc("EnumWindows")
+	procGetWindowTextW := user32.NewProc("GetWindowTextW")
+	procIsWindowVisible := user32.NewProc("IsWindowVisible")
+	procShowWindow := user32.NewProc("ShowWindow")
+	procSetForegroundWindow := user32.NewProc("SetForegroundWindow")
+	var found uintptr
+	cb := syscall.NewCallback(func(hwnd, lparam uintptr) uintptr {
+		v, _, _ := procIsWindowVisible.Call(hwnd)
+		if v == 0 {
+			return 1
+		}
+		buf := make([]uint16, 256)
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n > 0 {
+			title := syscall.UTF16ToString(buf[:n])
+			if strings.Contains(title, titleSubstr) {
+				found = hwnd
+				return 0
+			}
+		}
+		return 1
+	})
+	_, _, _ = procEnumWindows.Call(cb, 0)
+	if found != 0 {
+		const swRestore = 9
+		_, _, _ = procShowWindow.Call(found, swRestore)
+		_, _, _ = procSetForegroundWindow.Call(found)
+		return true
+	}
+	return false
+}
+
+func openFloatingMonitor(adminURL string) {
+	_, _ = openAppWindow(adminURL+"/live", 1080, 760)
 }
 
 func (t *Tray) runLoop() {
@@ -290,7 +381,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		switch uint32(lParam) {
 		case wmLButtonUp, wmLButtonDblClk:
 			if t != nil && t.cb.AdminURL != "" {
-				openURL(t.cb.AdminURL)
+				openAppWindow(t.cb.AdminURL, 1180, 780)
 			}
 		case wmRButtonUp:
 			if t != nil {
@@ -303,7 +394,7 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if t != nil {
 			switch uint32(wParam & 0xFFFF) {
 			case cmdOpenUI:
-				openURL(t.cb.AdminURL)
+				openAppWindow(t.cb.AdminURL, 1180, 780)
 			case cmdOpenLive:
 				openFloatingMonitor(t.cb.AdminURL)
 			case cmdToggleRO:

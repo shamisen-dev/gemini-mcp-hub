@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini MCP Hub · Workspace & Computer Use",
-  "version": "2.0.0",
+  "version": "2.5.0",
   "description": "Antigravity-style Project Folder Sidebar on Gemini Web + HD Live Computer Use Side Panel (zero foreground interference).",
   "permissions": ["sidePanel", "storage"],
   "host_permissions": ["http://127.0.0.1:28791/*"],
