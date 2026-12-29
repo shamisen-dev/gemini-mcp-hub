@@ -8,6 +8,65 @@
   const PENDING_KEY = "gmh_pending_project_v1";
   const PREFS_KEY = "gmh_sidebar_prefs_v1";
   const CACHE_KEY = "gmh_projects_cache_v1";
+  const SELECTORS_CACHE_KEY = "gmh_ext_selectors_v1";
+
+  const DEFAULT_SELECTORS = {
+    conversationTitle: ["h1", ".conversation-title", "[data-test-id='conversation-title']", ".query-text"],
+    composerInput: [".ql-editor[contenteditable='true']", "rich-textarea [contenteditable='true']", "div[contenteditable='true'][role='textbox']", "textarea"],
+    dialogContainers: ["[role='dialog']", ".mat-mdc-dialog-container", "[data-test-id*='mcp']", "[data-test-id*='tool-confirmation']", "[data-test-id*='consent']"],
+    actionButtons: ["button", "[role='tab']", "[role='radio']", "[role='button']"]
+  };
+  let extSelectors = { ...DEFAULT_SELECTORS };
+
+  function selList(key) {
+    const arr = extSelectors && Array.isArray(extSelectors[key]) && extSelectors[key].length
+      ? extSelectors[key]
+      : DEFAULT_SELECTORS[key] || [];
+    return arr;
+  }
+
+  function queryFirstByKey(key) {
+    for (const sel of selList(key)) {
+      try {
+        const el = document.querySelector(sel);
+        if (el) return el;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function queryAllByKey(key) {
+    const out = [];
+    const seen = new Set();
+    for (const sel of selList(key)) {
+      try {
+        for (const el of document.querySelectorAll(sel)) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            out.push(el);
+          }
+        }
+      } catch (e) {}
+    }
+    return out;
+  }
+
+  async function loadExtSelectors() {
+    try {
+      const cached = await storageGet([SELECTORS_CACHE_KEY]);
+      if (cached && cached[SELECTORS_CACHE_KEY] && typeof cached[SELECTORS_CACHE_KEY] === "object") {
+        extSelectors = { ...DEFAULT_SELECTORS, ...cached[SELECTORS_CACHE_KEY] };
+      }
+    } catch (e) {}
+    try {
+      const resp = await hubFetch("/api/ext/selectors", "GET", undefined, 3000);
+      const data = resp && (resp.data || resp);
+      if (resp && resp.ok && data && data.selectors && typeof data.selectors === "object") {
+        extSelectors = { ...DEFAULT_SELECTORS, ...data.selectors };
+        storageSet({ [SELECTORS_CACHE_KEY]: data.selectors });
+      }
+    } catch (e) {}
+  }
 
   let state = {
     hubOnline: false,
@@ -142,7 +201,7 @@
         if (rawTitle && !/^(Google\s*)?Gemini$/i.test(rawTitle)) title = rawTitle;
       }
       if (!title) {
-        const h = document.querySelector("h1, .conversation-title, [data-test-id='conversation-title'], .query-text");
+        const h = queryFirstByKey("conversationTitle");
         if (h) {
           const t = (h.textContent || "").replace(/\s+/g, " ").trim();
           if (t && t.length >= 2) title = t.slice(0, 60);
@@ -226,7 +285,7 @@
     let attempts = 0;
     const tick = () => {
       attempts++;
-      const btns = Array.from(document.querySelectorAll("button, [role='tab'], [role='radio'], [role='button']"));
+      const btns = Array.from(queryAllByKey("actionButtons"));
       const taskBtn = btns.find((el) => {
         if (el.offsetParent === null || el.closest("#gb, header")) return false;
         const t = (el.textContent || "").replace(/\s+/g, " ").trim();
@@ -246,11 +305,7 @@
           taskBtn.click();
         }
         setTimeout(() => {
-          const ed =
-            document.querySelector(".ql-editor[contenteditable='true']") ||
-            document.querySelector("rich-textarea [contenteditable='true']") ||
-            document.querySelector("div[contenteditable='true'][role='textbox']") ||
-            document.querySelector("textarea");
+          const ed = queryFirstByKey("composerInput");
           if (ed) ed.focus();
         }, 120);
         const curP = getPendingNewChat();
@@ -1522,7 +1577,7 @@
   let lastAutoClickAt = 0;
   function tryAutoApproveGeminiToolDialog() {
     if (Date.now() - lastAutoClickAt < 1800) return;
-    const containers = document.querySelectorAll("[role='dialog'], .mat-mdc-dialog-container, [data-test-id*='mcp'], [data-test-id*='tool-confirmation'], [data-test-id*='consent']");
+    const containers = queryAllByKey("dialogContainers");
     for (const box of containers) {
       const txt = (box.textContent || "").toLowerCase();
       if (!/(mcp|local master hub|工具|tool|connector|连接器)/i.test(txt)) continue;
@@ -1553,6 +1608,7 @@
   }
 
   async function loadProjects() {
+    loadExtSelectors();
     const resp = await hubFetch("/api/projects", "GET");
     if (!syncHubStateFromResp(resp)) {
       state.hubOnline = false;
@@ -1561,13 +1617,7 @@
   }
 
   function insertTextIntoGeminiPrompt(text) {
-    const editors = [
-      document.querySelector(".ql-editor[contenteditable='true']"),
-      document.querySelector("rich-textarea [contenteditable='true']"),
-      document.querySelector("div[contenteditable='true'][role='textbox']"),
-      document.querySelector("textarea")
-    ].filter(Boolean);
-    const ed = editors[0];
+    const ed = queryFirstByKey("composerInput");
     if (!ed) {
       navigator.clipboard?.writeText(text);
       showToast("已复制到剪贴板，在输入框按 Ctrl+V 粘贴即可");

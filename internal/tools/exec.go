@@ -22,6 +22,7 @@ import (
 	"unicode/utf16"
 
 	"gemini-mcp-hub/internal/mcp"
+	"gemini-mcp-hub/internal/tray"
 )
 
 type shellJob struct {
@@ -47,6 +48,7 @@ func (j *shellJob) kill() {
 	pid := j.pid
 	if st == "running" {
 		j.status = "killed"
+		j.exitCode = -1
 		j.finishedAt = time.Now()
 	}
 	j.mu.Unlock()
@@ -90,6 +92,7 @@ type termSession struct {
 	mu       sync.Mutex
 	lines    chan string
 	closed   bool
+	busy     bool
 	created  time.Time
 	lastUsed time.Time
 }
@@ -119,8 +122,9 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 			"cwd":         schemaStr("Working directory (defaults to workspace)"),
 			"wait_sec":    schemaInt("Seconds to wait synchronously before auto-backgrounding (default 25, max 45; set 0 for immediate background)"),
 			"timeout_sec": schemaInt("Hard total timeout in seconds (default 300, max 1800)"),
+			"confirm":     schemaBool("Set true ONLY after the user explicitly approves a command that matched a dangerous pattern (otherwise the call is refused with needs_confirmation)"),
 		}, []string{"command"}),
-		Annotations: writeAnnot("Run shell command (auto-backgrounding)"),
+		Annotations: writeAnnot("运行 Shell 命令（自动后台）"),
 		Handler:     b.handleRunShell,
 	})
 
@@ -132,7 +136,7 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 			"job_id":   schemaStr("Job ID returned by run_shell / run_script"),
 			"wait_sec": schemaInt("Seconds to wait for job completion before returning (default 20, max 35)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Check or wait for background shell/script job"),
+		Annotations: readOnlyAnnot("查看或等待后台 Shell/脚本任务"),
 		Handler:     b.handleJobStatus,
 	})
 
@@ -145,8 +149,9 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 			"command":     schemaStr("Command to run inside session (for exec)"),
 			"cwd":         schemaStr("Initial working directory (for start)"),
 			"timeout_sec": schemaInt("Timeout in seconds for exec (default 60)"),
+			"confirm":     schemaBool("Set true ONLY after the user explicitly approves a command that matched a dangerous pattern (otherwise the call is refused with needs_confirmation)"),
 		}, []string{"action"}),
-		Annotations: writeAnnot("Persistent terminal session"),
+		Annotations: writeAnnot("持久终端会话"),
 		Handler:     b.handleTerminalSession,
 	})
 
@@ -159,8 +164,9 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 			"cwd":         schemaStr("Working directory (defaults to workspace)"),
 			"wait_sec":    schemaInt("Seconds to wait synchronously before auto-backgrounding (default 25, max 45; 0 = immediate background)"),
 			"timeout_sec": schemaInt("Hard total timeout in seconds (default 300, max 1800)"),
+			"confirm":     schemaBool("Set true ONLY after the user explicitly approves a script that matched a dangerous pattern (otherwise the call is refused with needs_confirmation)"),
 		}, []string{"runtime", "code"}),
-		Annotations: writeAnnot("Run Python or Node.js script (auto-backgrounding)"),
+		Annotations: writeAnnot("运行 Python/Node.js 脚本（自动后台）"),
 		Handler:     b.handleRunScript,
 	})
 
@@ -170,7 +176,7 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 		InputSchema: schemaObj(map[string]any{
 			"include_ports": schemaBool("Include listening TCP ports (default true)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Inspect local PC system & toolchains"),
+		Annotations: readOnlyAnnot("检查本机系统与工具链"),
 		Handler:     b.handleSystemInspect,
 	})
 
@@ -193,8 +199,9 @@ func (b *Bundle) registerExecTools(s *mcp.Server) {
 			"log_file":    schemaStr("For start: optional file path to capture combined stdout/stderr logs"),
 			"wait_port":   schemaInt("For start: optional local TCP port to wait for readiness (detects immediate startup crashes too)"),
 			"wait_ms":     schemaInt("For start: max milliseconds to wait for wait_port or early crash check (default 5000 when wait_port > 0, max 15000)"),
+			"confirm":     schemaBool("Set true ONLY after the user explicitly approves a command that matched a dangerous pattern (otherwise the call is refused with needs_confirmation)"),
 		}, []string{"action"}),
-		Annotations: writeAnnot("Manage local processes"),
+		Annotations: writeAnnot("管理本地进程"),
 		Handler:     b.handleManageProcess,
 	})
 }
@@ -225,7 +232,7 @@ func (b *Bundle) startManagedJob(ctx context.Context, cmd *exec.Cmd, label, cwd 
 	if waitSec > 45 {
 		waitSec = 45
 	}
-	if timeoutSec < 5 {
+	if timeoutSec <= 0 {
 		timeoutSec = 300
 	}
 	if timeoutSec > 1800 {
@@ -288,9 +295,13 @@ func (b *Bundle) startManagedJob(ctx context.Context, cmd *exec.Cmd, label, cwd 
 			return
 		}
 		job.finishedAt = time.Now()
+		notify := !b.cfgMgr.Get().DisableNotifications
 		if timedOut {
 			job.status = "timed_out"
 			job.exitCode = -1
+			if notify {
+				tray.ShowBalloon("后台任务超时", fmt.Sprintf("%s (%s) 已超时终止", job.label, job.id), 0x00000002)
+			}
 			return
 		}
 		if runErr != nil {
@@ -300,9 +311,15 @@ func (b *Bundle) startManagedJob(ctx context.Context, cmd *exec.Cmd, label, cwd 
 				job.exitCode = -1
 			}
 			job.status = "failed"
+			if notify {
+				tray.ShowBalloon("后台任务失败", fmt.Sprintf("%s (%s) 退出码 %d", job.label, job.id, job.exitCode), 0x00000003)
+			}
 		} else {
 			job.exitCode = 0
 			job.status = "done"
+			if notify && time.Since(job.startedAt) >= 15*time.Second {
+				tray.ShowBalloon("后台任务完成", fmt.Sprintf("%s (%s) 已成功完成", job.label, job.id), 0x00000001)
+			}
 		}
 	}()
 
@@ -358,15 +375,16 @@ func (b *Bundle) handleJobStatus(ctx context.Context, args map[string]any) (*mcp
 		return mcp.JSONResult(map[string]any{"count": len(list), "jobs": list}), nil
 
 	case "kill":
-		if b.cfgMgr.Get().ReadOnlyMode || b.cfgMgr.Get().DisableShell {
-			return nil, errors.New("job kill disabled by security policy")
-		}
 		id := strArg(args, "job_id", "")
 		b.jobMu.Lock()
 		job, ok := b.jobs[id]
 		b.jobMu.Unlock()
 		if !ok {
 			return nil, fmt.Errorf("job not found: %s", id)
+		}
+		cfg := b.cfgMgr.Get()
+		if cfg.EffectiveReadOnly(job.cwd) || (cfg.EffectiveDisableShell(job.cwd) && !cfg.AllowWhitelistedShell) {
+			return nil, errors.New("job kill disabled by security policy")
 		}
 		job.kill()
 		return mcp.JSONResult(job.snapshot()), nil
@@ -402,9 +420,6 @@ func (b *Bundle) handleJobStatus(ctx context.Context, args map[string]any) (*mcp
 
 func (b *Bundle) handleRunShell(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	cfg := b.cfgMgr.Get()
-	if cfg.ReadOnlyMode || cfg.DisableShell {
-		return nil, errors.New("shell execution is disabled by server security policy")
-	}
 	command := strArg(args, "command", "")
 	if strings.TrimSpace(command) == "" {
 		return nil, errors.New("command is required")
@@ -412,6 +427,23 @@ func (b *Bundle) handleRunShell(ctx context.Context, args map[string]any) (*mcp.
 	cwd, err := b.guard.ResolvePath(strArg(args, "cwd", cfg.DefaultWorkspaceDir), false)
 	if err != nil {
 		return nil, err
+	}
+	ro := cfg.EffectiveReadOnly(cwd)
+	disShell := cfg.EffectiveDisableShell(cwd)
+	safeMatch, matchedRule := IsSafeWhitelistedCommand(command, cfg.EffectiveSafeCommands(cwd))
+	if ro {
+		if !(cfg.AllowWhitelistedShell && safeMatch && IsReadOnlySafeCommand(matchedRule)) {
+			return nil, errors.New("shell execution is disabled: project or server is in readOnlyMode (only observational safe commands like 'git status' / 'git diff' are allowed)")
+		}
+	} else if disShell {
+		if !(cfg.AllowWhitelistedShell && safeMatch) {
+			return nil, errors.New("shell execution is disabled by security policy (command did not match safeCommandWhitelist; enable shell for this project or add a safe command prefix)")
+		}
+	}
+	if !safeMatch {
+		if err := b.confirmDangerousCommand("run_shell", command, args); err != nil {
+			return nil, err
+		}
 	}
 	waitSec := intArg(args, "wait_sec", 25)
 	timeoutSec := intArg(args, "timeout_sec", 300)
@@ -434,8 +466,9 @@ func (b *Bundle) handleRunShell(ctx context.Context, args map[string]any) (*mcp.
 
 func (b *Bundle) handleTerminalSession(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	cfg := b.cfgMgr.Get()
-	if cfg.ReadOnlyMode || cfg.DisableShell {
-		return nil, errors.New("terminal_session is disabled by server security policy")
+	targetDir := strArg(args, "cwd", cfg.DefaultWorkspaceDir)
+	if cfg.EffectiveReadOnly(targetDir) || cfg.EffectiveDisableShell(targetDir) {
+		return nil, errors.New("terminal_session is disabled by project or server security policy")
 	}
 	action := strings.ToLower(strArg(args, "action", ""))
 	switch action {
@@ -528,6 +561,9 @@ func (b *Bundle) handleTerminalSession(ctx context.Context, args map[string]any)
 		if command == "" {
 			return nil, errors.New("command is required")
 		}
+		if err := b.confirmDangerousCommand("terminal_session", command, args); err != nil {
+			return nil, err
+		}
 		timeout := intArg(args, "timeout_sec", 60)
 		if timeout < 1 || timeout > 300 {
 			timeout = 60
@@ -544,6 +580,9 @@ func (b *Bundle) handleTerminalSession(ctx context.Context, args map[string]any)
 		defer sess.mu.Unlock()
 		if sess.closed {
 			return nil, errors.New("session is closed")
+		}
+		if sess.busy {
+			return nil, errors.New("session is still running a previous command that timed out; wait for it to finish or close the session")
 		}
 		sess.lastUsed = time.Now()
 
@@ -587,11 +626,28 @@ func (b *Bundle) handleTerminalSession(ctx context.Context, args map[string]any)
 				break readLoop
 			}
 		}
-		return mcp.JSONResult(map[string]any{
+		if timedOut {
+			sess.busy = true
+			go func() {
+				for line := range sess.lines {
+					if strings.TrimSpace(line) == sentinel {
+						break
+					}
+				}
+				sess.mu.Lock()
+				sess.busy = false
+				sess.mu.Unlock()
+			}()
+		}
+		res := map[string]any{
 			"ok":       !timedOut,
 			"timedOut": timedOut,
 			"output":   strings.Join(out, "\n"),
-		}), nil
+		}
+		if timedOut {
+			res["hint"] = "session is busy waiting for the previous command; call terminal_session with action=close to terminate it, then start a new session"
+		}
+		return mcp.JSONResult(res), nil
 
 	default:
 		return nil, fmt.Errorf("unknown terminal_session action: %s", action)
@@ -600,9 +656,6 @@ func (b *Bundle) handleTerminalSession(ctx context.Context, args map[string]any)
 
 func (b *Bundle) handleRunScript(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	cfg := b.cfgMgr.Get()
-	if cfg.ReadOnlyMode || cfg.DisableShell {
-		return nil, errors.New("script execution is disabled by server security policy")
-	}
 	rt := strings.ToLower(strArg(args, "runtime", ""))
 	code := strArg(args, "code", "")
 	if code == "" {
@@ -610,6 +663,12 @@ func (b *Bundle) handleRunScript(ctx context.Context, args map[string]any) (*mcp
 	}
 	cwd, err := b.guard.ResolvePath(strArg(args, "cwd", cfg.DefaultWorkspaceDir), false)
 	if err != nil {
+		return nil, err
+	}
+	if cfg.EffectiveReadOnly(cwd) || cfg.EffectiveDisableShell(cwd) {
+		return nil, errors.New("script execution is disabled by project or server security policy")
+	}
+	if err := b.confirmDangerousCommand("run_script", code, args); err != nil {
 		return nil, err
 	}
 
@@ -768,8 +827,9 @@ func (b *Bundle) handleManageProcess(ctx context.Context, args map[string]any) (
 		return mcp.JSONResult(map[string]any{"count": len(rows), "processes": rows}), nil
 
 	case "kill":
-		if b.cfgMgr.Get().ReadOnlyMode || b.cfgMgr.Get().DisableShell {
-			return nil, errors.New("process kill disabled by security policy")
+		cfg := b.cfgMgr.Get()
+		if cfg.EffectiveReadOnly("") || cfg.EffectiveDisableShell("") {
+			return nil, errors.New("process kill disabled by project or server security policy")
 		}
 		pid := intArg(args, "pid", 0)
 		if pid <= 0 {
@@ -783,9 +843,6 @@ func (b *Bundle) handleManageProcess(ctx context.Context, args map[string]any) (
 
 	case "start":
 		cfg := b.cfgMgr.Get()
-		if cfg.ReadOnlyMode || cfg.DisableShell {
-			return nil, errors.New("process start disabled by security policy")
-		}
 		bin := strArg(args, "command", "")
 		if bin == "" {
 			return nil, errors.New("command is required")
@@ -794,11 +851,21 @@ func (b *Bundle) handleManageProcess(ctx context.Context, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
+		if cfg.EffectiveReadOnly(cwd) || cfg.EffectiveDisableShell(cwd) {
+			return nil, errors.New("process start disabled by project or server security policy")
+		}
 		var cargs []string
 		if raw, ok := args["args"].([]any); ok {
 			for _, a := range raw {
 				cargs = append(cargs, fmt.Sprint(a))
 			}
+		}
+		cmdText := bin
+		if len(cargs) > 0 {
+			cmdText += " " + strings.Join(cargs, " ")
+		}
+		if err := b.confirmDangerousCommand("manage_process", cmdText, args); err != nil {
+			return nil, err
 		}
 		showWin := boolArg(args, "show_window", false)
 		if showWin && !cfg.AllowForegroundInput {
@@ -824,7 +891,7 @@ func (b *Bundle) handleManageProcess(ctx context.Context, args map[string]any) (
 			if err := os.MkdirAll(filepath.Dir(resolvedLog), 0o755); err != nil {
 				return nil, err
 			}
-			lf, err = os.Create(resolvedLog)
+			lf, err = os.OpenFile(resolvedLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 			if err != nil {
 				return nil, err
 			}

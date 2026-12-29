@@ -20,6 +20,7 @@ import (
 )
 
 const maxChunkBytes = 256 * 1024
+const maxRequestBodyBytes = 64 * 1024 * 1024
 
 type inboundMsg struct {
 	Type       string            `json:"type"`
@@ -28,6 +29,9 @@ type inboundMsg struct {
 	Path       string            `json:"path"`
 	Headers    map[string]string `json:"headers"`
 	BodyBase64 string            `json:"bodyBase64"`
+	Chunked    bool              `json:"chunked,omitempty"`
+	DataBase64 string            `json:"dataBase64,omitempty"`
+	Body       []byte            `json:"-"`
 }
 
 type outboundMsg struct {
@@ -133,6 +137,19 @@ func (c *Client) Run(ctx context.Context) {
 			}
 		}
 
+		if cfg.IsPublicCircuitActive() {
+			c.setState(false, "public circuit breaker active")
+			c.log.Warn("tunnel", "Public relay circuit breaker is open; skipping outbound connection")
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.triggerCh:
+				backoff = time.Second
+				continue
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
 		wsURL := strings.Replace(cfg.RelayBaseURL, "https://", "wss://", 1)
 		wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
 		wsURL = strings.TrimRight(wsURL, "/") + "/__tunnel"
@@ -240,6 +257,12 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL, token, localHost st
 
 	var activeMu sync.Mutex
 	active := make(map[string]context.CancelFunc)
+	var bodyMu sync.Mutex
+	type pendingBody struct {
+		msg  inboundMsg
+		data bytes.Buffer
+	}
+	pendingBodies := make(map[string]*pendingBody)
 	defer func() {
 		activeMu.Lock()
 		for _, fn := range active {
@@ -247,6 +270,25 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL, token, localHost st
 		}
 		activeMu.Unlock()
 	}()
+
+	startRequest := func(m inboundMsg) {
+		if m.ID == "" {
+			return
+		}
+		reqCtx, reqCancel := context.WithCancel(connCtx)
+		activeMu.Lock()
+		active[m.ID] = reqCancel
+		activeMu.Unlock()
+		go func(m inboundMsg, rctx context.Context, rcancel context.CancelFunc) {
+			defer func() {
+				rcancel()
+				activeMu.Lock()
+				delete(active, m.ID)
+				activeMu.Unlock()
+			}()
+			c.proxyRequest(rctx, localHost, localPort, m, sendJSON)
+		}(m, reqCtx, reqCancel)
+	}
 
 	lastPong := atomic.Int64{}
 	lastPong.Store(time.Now().UnixNano())
@@ -308,19 +350,47 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL, token, localHost st
 			if msg.ID == "" {
 				continue
 			}
-			reqCtx, reqCancel := context.WithCancel(connCtx)
-			activeMu.Lock()
-			active[msg.ID] = reqCancel
-			activeMu.Unlock()
-			go func(m inboundMsg, rctx context.Context, rcancel context.CancelFunc) {
-				defer func() {
-					rcancel()
-					activeMu.Lock()
-					delete(active, m.ID)
-					activeMu.Unlock()
-				}()
-				c.proxyRequest(rctx, localHost, localPort, m, sendJSON)
-			}(msg, reqCtx, reqCancel)
+			if msg.Chunked {
+				bodyMu.Lock()
+				pendingBodies[msg.ID] = &pendingBody{msg: msg}
+				bodyMu.Unlock()
+				continue
+			}
+			startRequest(msg)
+
+		case "req_body":
+			raw, err := base64.StdEncoding.DecodeString(msg.DataBase64)
+			if err != nil {
+				bodyMu.Lock()
+				delete(pendingBodies, msg.ID)
+				bodyMu.Unlock()
+				_ = sendJSON(outboundMsg{Type: "res_err", ID: msg.ID, Error: "invalid request body chunk"})
+				continue
+			}
+			bodyMu.Lock()
+			pb := pendingBodies[msg.ID]
+			if pb != nil {
+				if pb.data.Len()+len(raw) > maxRequestBodyBytes {
+					delete(pendingBodies, msg.ID)
+					bodyMu.Unlock()
+					_ = sendJSON(outboundMsg{Type: "res_err", ID: msg.ID, Error: "request body too large"})
+					continue
+				}
+				pb.data.Write(raw)
+			}
+			bodyMu.Unlock()
+
+		case "req_end":
+			bodyMu.Lock()
+			pb := pendingBodies[msg.ID]
+			delete(pendingBodies, msg.ID)
+			bodyMu.Unlock()
+			if pb != nil {
+				m := pb.msg
+				m.Chunked = false
+				m.Body = pb.data.Bytes()
+				startRequest(m)
+			}
 
 		case "abort":
 			activeMu.Lock()
@@ -329,6 +399,9 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL, token, localHost st
 				delete(active, msg.ID)
 			}
 			activeMu.Unlock()
+			bodyMu.Lock()
+			delete(pendingBodies, msg.ID)
+			bodyMu.Unlock()
 		}
 	}
 }
@@ -338,13 +411,19 @@ func (c *Client) proxyRequest(ctx context.Context, host string, port int, msg in
 	targetURL := fmt.Sprintf("http://%s:%d%s", host, port, msg.Path)
 
 	var bodyReader io.Reader
-	if msg.Method != http.MethodGet && msg.Method != http.MethodHead && msg.BodyBase64 != "" {
-		raw, err := base64.StdEncoding.DecodeString(msg.BodyBase64)
-		if err != nil {
-			_ = sendJSON(outboundMsg{Type: "res_err", ID: msg.ID, Error: "invalid body base64"})
-			return
+	if msg.Method != http.MethodGet && msg.Method != http.MethodHead {
+		raw := msg.Body
+		if len(raw) == 0 && msg.BodyBase64 != "" {
+			decoded, err := base64.StdEncoding.DecodeString(msg.BodyBase64)
+			if err != nil {
+				_ = sendJSON(outboundMsg{Type: "res_err", ID: msg.ID, Error: "invalid body base64"})
+				return
+			}
+			raw = decoded
 		}
-		bodyReader = bytes.NewReader(raw)
+		if len(raw) > 0 {
+			bodyReader = bytes.NewReader(raw)
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, msg.Method, targetURL, bodyReader)

@@ -176,7 +176,7 @@ func (b *Bundle) registerDesktopTools(s *mcp.Server) {
 		InputSchema: schemaObj(map[string]any{
 			"filter": schemaStr("Optional title/process substring filter"),
 		}, nil),
-		Annotations: readOnlyAnnot("List desktop windows"),
+		Annotations: readOnlyAnnot("列出桌面窗口"),
 		Handler:     b.handleDesktopListWindows,
 	})
 
@@ -195,7 +195,7 @@ func (b *Bundle) registerDesktopTools(s *mcp.Server) {
 			"publish_preview": schemaBool("Register saved screenshot for 1-click Preview URL (default true when save_path is set)"),
 			"include_ocr":     schemaBool("Also run offline WinRT OCR on the captured window/region and attach recognized text + coordinates (default false)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Capture window (background PrintWindow) or desktop screenshot"),
+		Annotations: readOnlyAnnot("截取窗口（后台 PrintWindow）或桌面截图"),
 		Handler:     b.handleDesktopScreenshot,
 	})
 
@@ -209,7 +209,7 @@ func (b *Bundle) registerDesktopTools(s *mcp.Server) {
 			"width":  schemaInt("Optional crop width (0 = full screen)"),
 			"height": schemaInt("Optional crop height (0 = full screen)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Offline desktop OCR text finder"),
+		Annotations: readOnlyAnnot("离线桌面 OCR 文字识别"),
 		Handler:     b.handleDesktopOCR,
 	})
 
@@ -231,7 +231,7 @@ func (b *Bundle) registerDesktopTools(s *mcp.Server) {
 			"abort_on_focus_fail": schemaBool("When using steps, abort remaining steps immediately if focus_window fails to acquire foreground focus (default true)"),
 			"screenshot_after":    schemaBool("Capture and attach a coordinate-grid screenshot after executing actions (default false)"),
 		}, nil),
-		Annotations: writeAnnot("Desktop Computer Use mouse/keyboard/macros"),
+		Annotations: writeAnnot("桌面电脑操作（鼠标/键盘/宏）"),
 		Handler:     b.handleDesktopInput,
 	})
 
@@ -242,7 +242,7 @@ func (b *Bundle) registerDesktopTools(s *mcp.Server) {
 			"action": schemaStr("'get' or 'set'"),
 			"text":   schemaStr("Text to place on clipboard (for 'set')"),
 		}, []string{"action"}),
-		Annotations: writeAnnot("Read or write clipboard"),
+		Annotations: writeAnnot("读写剪贴板"),
 		Handler:     b.handleDesktopClipboard,
 	})
 }
@@ -672,7 +672,9 @@ func (b *Bundle) handleDesktopScreenshot(ctx context.Context, args map[string]an
 
 	cfg := b.cfgMgr.Get()
 	if strings.TrimSpace(cfg.VisionAPIKey) != "" || strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != "" {
-		if rev, err := media.ReviewWithVisionAPI(ctx, cfg.VisionAPIKey, cfg.VisionModel, "image", base64.StdEncoding.EncodeToString(pngBytes), "image/png"); rev != "" {
+	outBytes, outMIME := media.CompressImageBytes(pngBytes, "image/png")
+	outB64 := base64.StdEncoding.EncodeToString(outBytes)
+	if rev, err := media.ReviewWithVisionAPI(ctx, cfg.VisionAPIKey, cfg.VisionModel, "image", outB64, outMIME); rev != "" {
 			payload["ai_vision_review"] = rev
 		} else if err != nil {
 			payload["ai_vision_error"] = err.Error()
@@ -680,10 +682,11 @@ func (b *Bundle) handleDesktopScreenshot(ctx context.Context, args map[string]an
 	}
 
 	rawJSON, _ := json.MarshalIndent(payload, "", "  ")
+	outBytes, outMIME := media.CompressImageBytes(pngBytes, "image/png")
 	return &mcp.ToolResult{
 		Content: []mcp.ContentItem{
 			{Type: "text", Text: string(rawJSON)},
-			{Type: "image", Data: base64.StdEncoding.EncodeToString(pngBytes), MimeType: "image/png"},
+			{Type: "image", Data: base64.StdEncoding.EncodeToString(outBytes), MimeType: outMIME},
 		},
 	}, nil
 }
@@ -1087,10 +1090,11 @@ func (b *Bundle) handleDesktopInput(_ context.Context, args map[string]any) (*mc
 	if boolArg(args, "screenshot_after", false) {
 		time.Sleep(200 * time.Millisecond)
 		if pngBytes, _, _, _, _, err := captureScreenPNG(0, 0, 0, 0, true, 1400); err == nil {
+			outBytes, outMIME := media.CompressImageBytes(pngBytes, "image/png")
 			items = append(items, mcp.ContentItem{
 				Type:     "image",
-				Data:     base64.StdEncoding.EncodeToString(pngBytes),
-				MimeType: "image/png",
+				Data:     base64.StdEncoding.EncodeToString(outBytes),
+				MimeType: outMIME,
 			})
 		}
 	}

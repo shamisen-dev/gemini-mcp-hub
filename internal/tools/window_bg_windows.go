@@ -48,7 +48,7 @@ func (b *Bundle) registerWindowBgTools(s *mcp.Server) {
 			"publish_preview": schemaBool("Publish saved screenshot for 1-click preview URL (default true when save_path is set)"),
 			"include_ocr":     schemaBool("Run offline WinRT OCR strictly on this window's captured image (default false)"),
 		}, []string{"action", "hwnd"}),
-		Annotations: writeAnnot("Zero-Interference Background Window Control (UIA + PrintWindow)"),
+		Annotations: writeAnnot("零干扰后台窗口控制（UIA + PrintWindow）"),
 		Handler:     b.handleWindowControl,
 	})
 }

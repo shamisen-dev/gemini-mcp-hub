@@ -137,7 +137,7 @@ func (b *Bundle) registerWorkflowUITools(s *mcp.Server) {
 			},
 			"clear": schemaBool("Set true to clear/dismiss the current progress card"),
 		}, nil),
-		Annotations: readOnlyAnnot("Update live step progress card"),
+		Annotations: readOnlyAnnot("更新实时步骤进度卡片"),
 		Handler:     b.handleUpdateProgress,
 	})
 
@@ -171,7 +171,7 @@ func (b *Bundle) registerWorkflowUITools(s *mcp.Server) {
 			"allow_custom": schemaBool("Show an optional custom text input box inside the choice card (default true)"),
 			"wait_sec":     schemaInt("Seconds to wait for the user's click before returning pending (default 45, max 55)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Ask interactive multiple-choice question"),
+		Annotations: readOnlyAnnot("询问交互式单选题"),
 		Handler:     b.handleAskUserChoice,
 	})
 }

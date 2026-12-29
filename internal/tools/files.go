@@ -34,7 +34,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"path":  schemaStr("Directory path (defaults to workspace directory)"),
 			"depth": schemaInt("Recursion depth (1 = direct children, max 4)"),
 		}, nil),
-		Annotations: readOnlyAnnot("List directory"),
+		Annotations: readOnlyAnnot("列出目录"),
 		Handler:     b.handleListDir,
 	})
 
@@ -46,7 +46,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"start_line": schemaInt("1-based start line (optional, text files)"),
 			"end_line":   schemaInt("1-based inclusive end line (optional, text files)"),
 		}, []string{"path"}),
-		Annotations: readOnlyAnnot("Read file or inspect image/video"),
+		Annotations: readOnlyAnnot("读取文件或检查图片/视频"),
 		Handler:     b.handleReadFile,
 	})
 
@@ -68,7 +68,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 				},
 			},
 		}, []string{"files"}),
-		Annotations: readOnlyAnnot("Batch read multiple files"),
+		Annotations: readOnlyAnnot("批量读取多个文件"),
 		Handler:     b.handleBatchRead,
 	})
 
@@ -78,7 +78,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 		InputSchema: schemaObj(map[string]any{
 			"path": schemaStr("File path to extract outline from"),
 		}, []string{"path"}),
-		Annotations: readOnlyAnnot("Extract code/document outline"),
+		Annotations: readOnlyAnnot("提取代码/文档大纲"),
 		Handler:     b.handleCodeOutline,
 	})
 
@@ -90,7 +90,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"content": schemaStr("File content to write"),
 			"append":  schemaBool("Append instead of overwrite (default false)"),
 		}, []string{"path", "content"}),
-		Annotations: writeAnnot("Write file"),
+		Annotations: writeAnnot("写入文件"),
 		Handler:     b.handleWriteFile,
 	})
 
@@ -113,8 +113,9 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 					"required": []string{"target", "replacement"},
 				},
 			},
+			"replace_all": schemaBool("Replace every occurrence of each target instead of requiring a unique match (default false)"),
 		}, []string{"path"}),
-		Annotations: writeAnnot("Edit file"),
+		Annotations: writeAnnot("编辑文件"),
 		Handler:     b.handleEditFile,
 	})
 
@@ -126,7 +127,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"pattern":     schemaStr("Filename glob or substring (e.g. '*.go', 'config', '*.ts')"),
 			"max_results": schemaInt("Maximum results (default 100, max 500)"),
 		}, nil),
-		Annotations: readOnlyAnnot("Find files"),
+		Annotations: readOnlyAnnot("查找文件"),
 		Handler:     b.handleFindFiles,
 	})
 
@@ -141,7 +142,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"file_glob":   schemaStr("Optional filename filter like '*.go' or '*.ts'"),
 			"max_results": schemaInt("Max matches to return (default 80, max 300)"),
 		}, []string{"query"}),
-		Annotations: readOnlyAnnot("Grep search"),
+		Annotations: readOnlyAnnot("Grep 搜索"),
 		Handler:     b.handleGrepSearch,
 	})
 
@@ -155,7 +156,7 @@ func (b *Bundle) registerFileTools(s *mcp.Server) {
 			"checkpoint_id": schemaStr("Checkpoint ID (for restore_checkpoint)"),
 			"limit":         schemaInt("Max checkpoints to list (default 20)"),
 		}, []string{"action"}),
-		Annotations: writeAnnot("Manage filesystem & checkpoints"),
+		Annotations: writeAnnot("管理文件系统与检查点"),
 		Handler:     b.handleFSManage,
 	})
 }
@@ -283,7 +284,7 @@ func (b *Bundle) handleReadFile(ctx context.Context, args map[string]any) (*mcp.
 			continue
 		}
 		if lineNo > endLine {
-			continue
+			break
 		}
 		shown++
 		fmt.Fprintf(&sb, "%d: %s\n", lineNo, sc.Text())
@@ -292,7 +293,7 @@ func (b *Bundle) handleReadFile(ctx context.Context, args map[string]any) (*mcp.
 	return mcp.TextResult(header + sb.String()), nil
 }
 
-func (b *Bundle) handleWriteFile(_ context.Context, args map[string]any) (*mcp.ToolResult, error) {
+func (b *Bundle) handleWriteFile(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	p, err := b.guard.ResolvePath(strArg(args, "path", ""), true)
 	if err != nil {
 		return nil, err
@@ -300,7 +301,7 @@ func (b *Bundle) handleWriteFile(_ context.Context, args map[string]any) (*mcp.T
 	content := strArg(args, "content", "")
 	appendMode := boolArg(args, "append", false)
 
-	cp, _ := b.guard.CreateCheckpoint(p, "write_file")
+	cp, _ := b.guard.CreateCheckpointWithContext(ctx, p, "write_file")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
 	}
@@ -338,7 +339,7 @@ func (b *Bundle) handleWriteFile(_ context.Context, args map[string]any) (*mcp.T
 	return mcp.JSONResult(res), nil
 }
 
-func (b *Bundle) handleEditFile(_ context.Context, args map[string]any) (*mcp.ToolResult, error) {
+func (b *Bundle) handleEditFile(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	p, err := b.guard.ResolvePath(strArg(args, "path", ""), true)
 	if err != nil {
 		return nil, err
@@ -375,6 +376,7 @@ func (b *Bundle) handleEditFile(_ context.Context, args map[string]any) (*mcp.To
 
 	hasCRLF := strings.Contains(string(raw), "\r\n")
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	replaceAll := boolArg(args, "replace_all", false)
 
 	replacedCount := 0
 	for i, ep := range pairs {
@@ -387,7 +389,14 @@ func (b *Bundle) handleEditFile(_ context.Context, args map[string]any) (*mcp.To
 			return nil, fmt.Errorf("edit[%d] target not found in %s", i, p)
 		}
 		cnt := strings.Count(text, tNorm)
-		text = strings.ReplaceAll(text, tNorm, rNorm)
+		if cnt > 1 && !replaceAll {
+			return nil, fmt.Errorf("edit[%d] target matched %d times in %s; include more surrounding context to make it unique or set replace_all to true", i, cnt, p)
+		}
+		if replaceAll {
+			text = strings.ReplaceAll(text, tNorm, rNorm)
+		} else {
+			text = strings.Replace(text, tNorm, rNorm, 1)
+		}
 		replacedCount += cnt
 	}
 
@@ -395,7 +404,7 @@ func (b *Bundle) handleEditFile(_ context.Context, args map[string]any) (*mcp.To
 		text = strings.ReplaceAll(text, "\n", "\r\n")
 	}
 
-	cp, _ := b.guard.CreateCheckpoint(p, "edit_file")
+	cp, _ := b.guard.CreateCheckpointWithContext(ctx, p, "edit_file")
 	tmp := p + ".mcp.tmp"
 	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
 		return nil, err
@@ -645,7 +654,7 @@ func (b *Bundle) handleGrepSearch(ctx context.Context, args map[string]any) (*mc
 	}), nil
 }
 
-func (b *Bundle) handleFSManage(_ context.Context, args map[string]any) (*mcp.ToolResult, error) {
+func (b *Bundle) handleFSManage(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	action := strings.ToLower(strArg(args, "action", ""))
 	switch action {
 	case "mkdir":
@@ -701,13 +710,10 @@ func (b *Bundle) handleFSManage(_ context.Context, args map[string]any) (*mcp.To
 		if err != nil {
 			return nil, err
 		}
-		cp, _ := b.guard.CreateCheckpoint(p, "delete")
+		cp, _ := b.guard.CreateCheckpointWithContext(ctx, p, "delete")
 		trashDest := filepath.Join(b.guard.TrashDir(), fmt.Sprintf("%s_%s", time.Now().Format("20060102-150405"), filepath.Base(p)))
 		if err := os.Rename(p, trashDest); err != nil {
-			if err2 := os.RemoveAll(p); err2 != nil {
-				return nil, err2
-			}
-			trashDest = ""
+			return nil, fmt.Errorf("failed to move %s to trash (refusing permanent delete): %w", p, err)
 		}
 		res := map[string]any{"ok": true, "action": "delete", "path": p, "trashPath": trashDest}
 		if cp != nil {

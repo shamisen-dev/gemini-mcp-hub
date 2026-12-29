@@ -573,7 +573,6 @@ func (a *Server) handleLiveState(w http.ResponseWriter, r *http.Request) {
 		out["browserTitle"] = tab.Title
 		out["browserUrl"] = tab.URL
 	}
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	writeJSON(w, out)
 }
 
@@ -649,7 +648,6 @@ func (a *Server) handleLiveTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	writeJSON(w, map[string]any{
 		"ok":             true,
 		"activeCount":    runningCount,
@@ -704,7 +702,7 @@ func (a *Server) handleLiveNewTab(w http.ResponseWriter, r *http.Request) {
 			}
 			if _, serr := os.Stat(bin); serr == nil {
 				profileDir := filepath.Join(a.cfgMgr.DataDir(), "browser-profile")
-				pid, lerr := a.sandbox.LaunchChrome(bin, profileDir, 9222, targetURL)
+				pid, lerr := a.sandbox.LaunchChrome(bin, profileDir, a.cfgMgr.Get().ChromeDebugPort(), targetURL)
 				if lerr != nil {
 					http.Error(w, lerr.Error(), http.StatusInternalServerError)
 					return
@@ -806,13 +804,7 @@ var liveWSUpgrader = websocket.Upgrader{
 	WriteBufferSize: 512 * 1024,
 	CheckOrigin: func(r *http.Request) bool {
 		// Outer server middleware already restricts HTTP Host strictly to 127.0.0.1 / localhost.
-		origin := strings.ToLower(r.Header.Get("Origin"))
-		return origin == "" ||
-			strings.HasPrefix(origin, "http://127.0.0.1") ||
-			strings.HasPrefix(origin, "http://localhost") ||
-			strings.HasPrefix(origin, "chrome-extension://") ||
-			strings.HasPrefix(origin, "extension://") ||
-			strings.HasPrefix(origin, "edge-extension://")
+		return isAllowedAdminOrigin(r)
 	},
 }
 

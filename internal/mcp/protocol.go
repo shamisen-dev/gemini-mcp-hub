@@ -23,7 +23,7 @@ import (
 
 const (
 	ServerName    = "Gemini MCP Hub"
-	ServerVersion = "2.0.0"
+	ServerVersion = "2.6.0"
 	ProtocolVer   = "2025-03-26"
 )
 
@@ -184,24 +184,38 @@ func (s *Server) Unregister(name string) bool {
 	return true
 }
 
+func (s *Server) customToolSet() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]bool)
+	for name, td := range s.tools {
+		if td != nil && td.IsCustom {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+func (s *Server) allToolNames() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.toolOrder...)
+}
+
 func (s *Server) IsToolDisabled(name string) bool {
 	if s.cfgMgr == nil {
 		return false
 	}
-	for _, d := range s.cfgMgr.Get().DisabledTools {
-		if d == name {
-			return true
-		}
-	}
-	return false
+	cfg := s.cfgMgr.Get()
+	disabled := cfg.EffectiveDisabledTools(cfg.DefaultWorkspaceDir, s.allToolNames(), s.customToolSet())
+	return disabled[name]
 }
 
 func (s *Server) ToolCount() int {
-	disabled := map[string]bool{}
+	var disabled map[string]bool
 	if s.cfgMgr != nil {
-		for _, d := range s.cfgMgr.Get().DisabledTools {
-			disabled[d] = true
-		}
+		cfg := s.cfgMgr.Get()
+		disabled = cfg.EffectiveDisabledTools(cfg.DefaultWorkspaceDir, s.allToolNames(), s.customToolSet())
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -312,24 +326,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfgMgr.Get()
 	payload := map[string]any{
-		"ok":           true,
-		"service":      "gemini-mcp-hub",
-		"name":         ServerName,
-		"version":      ServerVersion,
-		"runtime":      "go-native",
-		"uptimeSec":    int64(time.Since(s.startTime).Seconds()),
-		"toolCount":    s.ToolCount(),
-		"readOnlyMode": cfg.ReadOnlyMode,
-		"disableShell": cfg.DisableShell,
-		"allowedRoots": cfg.AllowedRoots,
-		"adminPort":    cfg.AdminPort,
-	}
-	if s.healthExtras != nil {
-		for k, v := range s.healthExtras() {
-			payload[k] = v
-		}
+		"ok":        true,
+		"service":   "gemini-mcp-hub",
+		"name":      ServerName,
+		"version":   ServerVersion,
+		"runtime":   "go-native",
+		"uptimeSec": int64(time.Since(s.startTime).Seconds()),
+		"toolCount": s.ToolCount(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(payload)
@@ -480,7 +484,7 @@ func (s *Server) dispatchRPC(ctx context.Context, req rpcRequest) (*rpcResponse,
 				cfg.DefaultWorkspaceDir, lockNote, cfg.DefaultWorkspaceDir,
 			))
 		}
-		switch strings.ToLower(cfg.ExecutionMode) {
+		switch strings.ToLower(cfg.EffectiveExecutionMode(cfg.DefaultWorkspaceDir)) {
 		case "turbo":
 			instrParts = append(instrParts, "EXECUTION MODE: TURBO (Full Autonomy). Execute multi-step builds, installs, tests, scripts, edits, and browser verifications end-to-end autonomously using run_pipeline and edit_and_verify WITHOUT stopping to ask routine permission. Only call ask_user_choice when genuinely ambiguous or destructive.")
 		case "confirm":
@@ -527,16 +531,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req rpcRequest) (*rpcResponse,
 			}
 		}
 		modeSuffix := ""
-		switch strings.ToLower(cfg.ExecutionMode) {
+		switch strings.ToLower(cfg.EffectiveExecutionMode(cfg.DefaultWorkspaceDir)) {
 		case "turbo":
 			modeSuffix = " [MODE: TURBO — run autonomously without asking routine confirmations]"
 		case "confirm":
 			modeSuffix = " [MODE: CONFIRM — use ask_user_choice before risky/major changes]"
 		}
-		disabled := map[string]bool{}
-		for _, d := range cfg.DisabledTools {
-			disabled[d] = true
-		}
+		disabled := cfg.EffectiveDisabledTools(cfg.DefaultWorkspaceDir, s.allToolNames(), s.customToolSet())
 		s.mu.RLock()
 		list := make([]*ToolDef, 0, len(s.toolOrder))
 		for _, name := range s.toolOrder {
@@ -638,36 +639,44 @@ func (s *Server) executeTool(ctx context.Context, reqID, name string, args map[s
 		return ErrorResult(fmt.Sprintf("Tool %q is currently disabled by user settings.", name))
 	}
 
+	argSummary := summarizeArgs(args)
+	wsDir := strings.TrimSpace(s.cfgMgr.Get().DefaultWorkspaceDir)
+	ctx = security.WithAuditContext(ctx, reqID, name)
+
 	defer func() {
 		if r := recover(); r != nil {
 			stack := string(debug.Stack())
 			dur := time.Since(start).Milliseconds()
+			errMsg := s.guard.RedactOutput(fmt.Sprintf("Internal panic in %s: %v", name, r))
 			s.recordMetric(name, dur, true)
+			s.guard.RecordAuditCall(reqID, name, wsDir, argSummary, dur, true, errMsg)
 			s.log.Log(logger.LevelError, "tool", "PANIC in tool execution", reqID, dur, map[string]any{
 				"tool":  name,
 				"panic": fmt.Sprint(r),
 				"stack": stack,
 			})
-			res = ErrorResult(fmt.Sprintf("Internal panic in %s: %v", name, r))
+			res = ErrorResult(errMsg)
 		}
 	}()
 
-	argSummary := summarizeArgs(args)
 	s.log.Log(logger.LevelInfo, "tool", "Calling "+name, reqID, 0, argSummary)
 
 	out, err := tool.Handler(ctx, args)
 	dur := time.Since(start).Milliseconds()
 	if err != nil {
 		s.recordMetric(name, dur, true)
+		redactedErr := s.guard.RedactOutput(err.Error())
+		s.guard.RecordAuditCall(reqID, name, wsDir, argSummary, dur, true, redactedErr)
 		s.log.Log(logger.LevelError, "tool", "Failed "+name, reqID, dur, map[string]any{
 			"tool":  name,
 			"error": err.Error(),
 		})
-		return ErrorResult(s.guard.RedactOutput(err.Error()))
+		return ErrorResult(redactedErr)
 	}
 	if out == nil {
 		out = TextResult("OK")
 	}
+	s.guard.RecordAuditCall(reqID, name, wsDir, argSummary, dur, out.IsError, "")
 
 	maxChars := s.cfgMgr.Get().MaxOutputChars
 	for i := range out.Content {

@@ -26,15 +26,16 @@ type ProjectChat struct {
 }
 
 type ProjectItem struct {
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	Path      string        `json:"path"`
-	Color     string        `json:"color"`
-	Pinned    bool          `json:"pinned,omitempty"`
-	Collapsed bool          `json:"collapsed,omitempty"`
-	Chats     []ProjectChat `json:"chats"`
-	CreatedAt string        `json:"createdAt"`
-	UpdatedAt string        `json:"updatedAt"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
+	Path      string                `json:"path"`
+	Color     string                `json:"color"`
+	Pinned    bool                  `json:"pinned,omitempty"`
+	Collapsed bool                  `json:"collapsed,omitempty"`
+	Policy    *config.ProjectPolicy `json:"policy,omitempty"`
+	Chats     []ProjectChat         `json:"chats"`
+	CreatedAt string                `json:"createdAt"`
+	UpdatedAt string                `json:"updatedAt"`
 }
 
 type ProjectStoreData struct {
@@ -112,6 +113,21 @@ func (ps *projectStore) snapshot() ProjectStoreData {
 	for i, p := range ps.data.Projects {
 		cp := p
 		cp.Chats = append([]ProjectChat(nil), p.Chats...)
+		if p.Policy != nil {
+			polCopy := *p.Policy
+			polCopy.DisabledTools = append([]string(nil), p.Policy.DisabledTools...)
+			polCopy.AllowedTools = append([]string(nil), p.Policy.AllowedTools...)
+			polCopy.SafeCommands = append([]string(nil), p.Policy.SafeCommands...)
+			if p.Policy.ReadOnly != nil {
+				v := *p.Policy.ReadOnly
+				polCopy.ReadOnly = &v
+			}
+			if p.Policy.DisableShell != nil {
+				v := *p.Policy.DisableShell
+				polCopy.DisableShell = &v
+			}
+			cp.Policy = &polCopy
+		}
 		out.Projects[i] = cp
 	}
 	return out
@@ -158,6 +174,104 @@ func isPathWithinRoot(root, target string) bool {
 	return strings.HasPrefix(tClean, rClean)
 }
 
+// syncProjectPoliciesToConfig mirrors every project's custom Policy into Config.ProjectPolicies keyed by clean path.
+func (a *Server) syncProjectPoliciesToConfig() {
+	if a.projects == nil || a.cfgMgr == nil {
+		return
+	}
+	snap := a.projects.snapshot()
+	policies := make(map[string]config.ProjectPolicy)
+	for _, p := range snap.Projects {
+		dir := strings.TrimSpace(p.Path)
+		if dir == "" || p.Policy == nil {
+			continue
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = filepath.Clean(abs)
+		}
+		policies[dir] = *p.Policy
+	}
+	_ = a.cfgMgr.Update(func(c *config.Config) {
+		c.ProjectPolicies = policies
+	})
+}
+
+func (a *Server) handleProjectPolicy(w http.ResponseWriter, r *http.Request) {
+	setExtCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ID     string                `json:"id"`
+		Reset  bool                  `json:"reset"`
+		Policy *config.ProjectPolicy `json:"policy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		http.Error(w, "project id is required", http.StatusBadRequest)
+		return
+	}
+	found := false
+	var updated ProjectItem
+	a.projects.mu.Lock()
+	for i := range a.projects.data.Projects {
+		if a.projects.data.Projects[i].ID == id {
+			found = true
+			if body.Reset || body.Policy == nil {
+				a.projects.data.Projects[i].Policy = nil
+			} else {
+				pol := *body.Policy
+				pol.Preset = strings.ToLower(strings.TrimSpace(pol.Preset))
+				switch pol.Preset {
+				case "", "writing", "coding", "full":
+				default:
+					pol.Preset = ""
+				}
+				pol.ExecutionMode = strings.ToLower(strings.TrimSpace(pol.ExecutionMode))
+				switch pol.ExecutionMode {
+				case "", "turbo", "balanced", "confirm":
+				default:
+					pol.ExecutionMode = ""
+				}
+				a.projects.data.Projects[i].Policy = &pol
+			}
+			a.projects.data.Projects[i].UpdatedAt = time.Now().Format(time.RFC3339)
+			updated = a.projects.data.Projects[i]
+			break
+		}
+	}
+	if found {
+		_ = a.projects.saveLocked()
+	}
+	a.projects.mu.Unlock()
+	if !found {
+		http.Error(w, "project not found", http.StatusNotFound)
+		return
+	}
+	a.syncProjectPoliciesToConfig()
+	a.log.Info("projects", "Updated per-project security policy", map[string]any{
+		"id":      updated.ID,
+		"project": updated.Name,
+		"path":    updated.Path,
+	})
+	snap := a.projects.snapshot()
+	writeJSON(w, map[string]any{
+		"ok":              true,
+		"project":         updated,
+		"activeProjectId": snap.ActiveProjectID,
+		"projects":        snap.Projects,
+	})
+}
+
 // ensureProjectRootAllowed adds dir to AllowedRoots if not already covered, and optionally sets DefaultWorkspaceDir.
 func (a *Server) syncWorkspacePath(dir string, setDefault bool) {
 	dir = strings.TrimSpace(dir)
@@ -190,9 +304,8 @@ func (a *Server) syncWorkspacePath(dir string, setDefault bool) {
 }
 
 func setExtCORS(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	// Cross-origin access is disabled; the bundled extension uses host_permissions.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 func (a *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +413,7 @@ func (a *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 	activeNow := a.projects.data.ActiveProjectID == item.ID
 	_ = a.projects.saveLocked()
 	a.projects.mu.Unlock()
+	a.syncProjectPoliciesToConfig()
 
 	if pPath != "" {
 		a.syncWorkspacePath(pPath, activeNow)
@@ -394,6 +508,7 @@ func (a *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	if updatedPath != "" {
 		a.syncWorkspacePath(updatedPath, isActive)
 	}
+	a.syncProjectPoliciesToConfig()
 	snap := a.projects.snapshot()
 	writeJSON(w, map[string]any{
 		"ok":                  true,
@@ -437,6 +552,7 @@ func (a *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.projects.saveLocked()
 	a.projects.mu.Unlock()
+	a.syncProjectPoliciesToConfig()
 
 	snap := a.projects.snapshot()
 	writeJSON(w, map[string]any{
@@ -620,6 +736,7 @@ func (a *Server) handleProjectChatAssign(w http.ResponseWriter, r *http.Request)
 	sortProjectsLocked(a.projects.data.Projects)
 	_ = a.projects.saveLocked()
 	a.projects.mu.Unlock()
+	a.syncProjectPoliciesToConfig()
 
 	if activatedProj != nil && activatedProj.Path != "" {
 		a.syncWorkspacePath(activatedProj.Path, true)
@@ -680,6 +797,7 @@ func (a *Server) handleProjectChatRemove(w http.ResponseWriter, r *http.Request)
 	}
 	_ = a.projects.saveLocked()
 	a.projects.mu.Unlock()
+	a.syncProjectPoliciesToConfig()
 
 	snap := a.projects.snapshot()
 	writeJSON(w, map[string]any{

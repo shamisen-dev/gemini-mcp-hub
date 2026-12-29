@@ -21,7 +21,7 @@ func (b *Bundle) registerGitTools(s *mcp.Server) {
 			"ref":    schemaStr("Optional ref/commit/file for diff/show/log"),
 			"limit":  schemaInt("Log entries limit (default 15)"),
 		}, []string{"action"}),
-		Annotations: readOnlyAnnot("Inspect Git repository"),
+		Annotations: readOnlyAnnot("检查 Git 仓库"),
 		Handler:     b.handleGitInspect,
 	})
 
@@ -38,7 +38,7 @@ func (b *Bundle) registerGitTools(s *mcp.Server) {
 			"author_name":  schemaStr("Optional git user.name override for commit"),
 			"author_email": schemaStr("Optional git user.email override for commit"),
 		}, []string{"action"}),
-		Annotations: writeAnnot("Run Git action"),
+		Annotations: writeAnnot("执行 Git 操作"),
 		Handler:     b.handleGitAction,
 	})
 }

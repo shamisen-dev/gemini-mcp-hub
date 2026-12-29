@@ -19,8 +19,31 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var (
+	autoCompressEnabled atomic.Bool
+	autoCompressQuality atomic.Int32
+)
+
+func init() {
+	autoCompressEnabled.Store(true)
+	autoCompressQuality.Store(82)
+}
+
+// SetCompressionConfig updates the runtime media compression policy used by InspectImage*.
+func SetCompressionConfig(enabled bool, quality int) {
+	autoCompressEnabled.Store(enabled)
+	if quality < 30 {
+		quality = 30
+	}
+	if quality > 95 {
+		quality = 95
+	}
+	autoCompressQuality.Store(int32(quality))
+}
 
 type ImageInspection struct {
 	Base64   string
@@ -72,6 +95,9 @@ func InspectImageWithOptions(ctx context.Context, path string, maxWidth int, inc
 		if ff := FindFFmpeg(); ff != "" {
 			if converted, err := ffmpegConvertImage(ctx, ff, path); err == nil {
 				img, format, decErr = image.Decode(bytes.NewReader(converted))
+				if decErr == nil {
+					raw = converted
+				}
 			}
 		}
 		if decErr != nil {
@@ -100,10 +126,47 @@ func InspectImageWithOptions(ctx context.Context, path string, maxWidth int, inc
 		outImg = resizeBilinear(img, outW, outH)
 	}
 
-	// Encode compactly: keep crisp PNG for smaller UI screenshots, else high-quality JPEG
+	// Encode compactly when autoCompressEnabled is true, honoring autoCompressQuality.
 	var buf bytes.Buffer
 	mimeType := "image/jpeg"
-	if format == "png" && outW*outH <= 1400*1100 {
+	compressOn := autoCompressEnabled.Load()
+	q := int(autoCompressQuality.Load())
+	if q < 30 || q > 95 {
+		q = 82
+	}
+	if !compressOn {
+		outMIME := "image/png"
+		switch format {
+		case "jpeg":
+			outMIME = "image/jpeg"
+		case "gif":
+			outMIME = "image/gif"
+		}
+		var audit *VisualAudit
+		if includeAudit {
+			audit = RunImageAuditWithLimit(ctx, path, img, maxOCRLines)
+		}
+		if outW == origW && outH == origH {
+			return &ImageInspection{
+				Base64:   base64.StdEncoding.EncodeToString(raw),
+				MIME:     outMIME,
+				OrigW:    origW,
+				OrigH:    origH,
+				OutW:     outW,
+				OutH:     outH,
+				ByteSize: len(raw),
+				Audit:    audit,
+			}, nil
+		}
+		if format == "jpeg" {
+			_ = jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: 95})
+			mimeType = "image/jpeg"
+		} else if err := png.Encode(&buf, outImg); err == nil {
+			mimeType = "image/png"
+		} else {
+			buf.Reset()
+		}
+	} else if format == "png" && outW*outH <= 1400*1100 {
 		if err := png.Encode(&buf, outImg); err == nil && buf.Len() <= 650*1024 {
 			mimeType = "image/png"
 		} else {
@@ -112,10 +175,14 @@ func InspectImageWithOptions(ctx context.Context, path string, maxWidth int, inc
 	}
 	if buf.Len() == 0 {
 		mimeType = "image/jpeg"
-		_ = jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: 85})
-		if buf.Len() > 950*1024 {
+		_ = jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: q})
+		if compressOn && buf.Len() > 950*1024 {
+			fallbackQ := q - 15
+			if fallbackQ < 30 {
+				fallbackQ = 30
+			}
 			buf.Reset()
-			_ = jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: 70})
+			_ = jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: fallbackQ})
 		}
 	}
 
@@ -133,6 +200,78 @@ func InspectImageWithOptions(ctx context.Context, path string, maxWidth int, inc
 		ByteSize: buf.Len(),
 		Audit:    audit,
 	}, nil
+}
+
+// CompressImageBytes compresses raw image bytes (PNG/JPEG/GIF) according to the
+// runtime AutoCompressMedia / MediaCompressQuality settings. When disabled, it
+// returns the original bytes and MIME type unchanged.
+func CompressImageBytes(raw []byte, origMIME string) ([]byte, string) {
+	if len(raw) == 0 || !autoCompressEnabled.Load() {
+		return raw, origMIME
+	}
+	img, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return raw, origMIME
+	}
+	if format == "gif" {
+		return raw, "image/gif"
+	}
+	bounds := img.Bounds()
+	origW, origH := bounds.Dx(), bounds.Dy()
+	w, h := origW, origH
+	outImg := img
+	if w > 1400 {
+		nw := 1400
+		nh := int(math.Round(float64(h) * float64(nw) / float64(w)))
+		if nh < 1 {
+			nh = 1
+		}
+		outImg = resizeBilinear(img, nw, nh)
+		w, h = nw, nh
+	}
+	q := int(autoCompressQuality.Load())
+	if q < 30 || q > 95 {
+		q = 82
+	}
+	var buf bytes.Buffer
+	mimeType := "image/jpeg"
+	if format == "png" && w == origW && h == origH && origW*origH <= 1400*1100 && len(raw) <= 650*1024 {
+		return raw, "image/png"
+	}
+	if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: q}); err != nil {
+		return raw, origMIME
+	}
+	if buf.Len() > 950*1024 {
+		fallbackQ := q - 15
+		if fallbackQ < 30 {
+			fallbackQ = 30
+		}
+		buf.Reset()
+		if err := jpeg.Encode(&buf, outImg, &jpeg.Options{Quality: fallbackQ}); err != nil {
+			return raw, origMIME
+		}
+	}
+	if buf.Len() >= len(raw) && origMIME != "" {
+		return raw, origMIME
+	}
+	return buf.Bytes(), mimeType
+}
+
+// CompressImageBase64 compresses a base64-encoded image string according to the
+// runtime AutoCompressMedia / MediaCompressQuality settings.
+func CompressImageBase64(rawB64, origMIME string) (string, string) {
+	if rawB64 == "" || !autoCompressEnabled.Load() {
+		return rawB64, origMIME
+	}
+	raw, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		return rawB64, origMIME
+	}
+	outBytes, outMIME := CompressImageBytes(raw, origMIME)
+	if len(outBytes) == len(raw) && outMIME == origMIME {
+		return rawB64, origMIME
+	}
+	return base64.StdEncoding.EncodeToString(outBytes), outMIME
 }
 
 // InspectVideo probes a local video using ffmpeg and builds a multi-frame timestamped

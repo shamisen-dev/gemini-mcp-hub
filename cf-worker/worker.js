@@ -5,6 +5,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 
+const REQ_CHUNK_BYTES = 128 * 1024;
+
 function timingSafeEqual(a, b) {
   const enc = new TextEncoder();
   const ab = enc.encode(String(a || ""));
@@ -85,10 +87,10 @@ export class TunnelHub extends DurableObject {
     fwdHeaders["x-forwarded-host"] = url.host;
     fwdHeaders["x-forwarded-proto"] = "https";
 
-    let bodyBase64 = "";
+    let bodyBytes = null;
     if (request.method !== "GET" && request.method !== "HEAD") {
       const buf = new Uint8Array(await request.arrayBuffer());
-      if (buf.length > 0) bodyBase64 = bytesToBase64(buf);
+      if (buf.length > 0) bodyBytes = buf;
     }
 
     let resolveHead;
@@ -99,6 +101,7 @@ export class TunnelHub extends DurableObject {
     });
 
     const entry = {
+      ws,
       headSettled: false,
       resolveHead,
       rejectHead,
@@ -140,17 +143,37 @@ export class TunnelHub extends DurableObject {
     this.pending.set(reqId, entry);
 
     try {
-      ws.send(JSON.stringify({
-        type: "req",
-        id: reqId,
-        method: request.method,
-        path: url.pathname + url.search,
-        headers: fwdHeaders,
-        bodyBase64
-      }));
+      if (bodyBytes && bodyBytes.length > REQ_CHUNK_BYTES) {
+        ws.send(JSON.stringify({
+          type: "req",
+          id: reqId,
+          method: request.method,
+          path: url.pathname + url.search,
+          headers: fwdHeaders,
+          chunked: true
+        }));
+        for (let i = 0; i < bodyBytes.length; i += REQ_CHUNK_BYTES) {
+          ws.send(JSON.stringify({
+            type: "req_body",
+            id: reqId,
+            dataBase64: bytesToBase64(bodyBytes.subarray(i, i + REQ_CHUNK_BYTES))
+          }));
+        }
+        ws.send(JSON.stringify({ type: "req_end", id: reqId }));
+      } else {
+        ws.send(JSON.stringify({
+          type: "req",
+          id: reqId,
+          method: request.method,
+          path: url.pathname + url.search,
+          headers: fwdHeaders,
+          bodyBase64: bodyBytes ? bytesToBase64(bodyBytes) : ""
+        }));
+      }
     } catch (err) {
       clearTimeout(entry.timer);
       this.pending.delete(reqId);
+      try { ws.send(JSON.stringify({ type: "abort", id: reqId })); } catch {}
       return Response.json({ ok: false, error: "tunnel_send_failed", detail: String(err?.message || err) }, { status: 502 });
     }
 
@@ -164,10 +187,11 @@ export class TunnelHub extends DurableObject {
           outHeaders.append(k, String(v));
         }
       }
-      return new Response(stream, {
-        status: head.status || 200,
-        headers: outHeaders
-      });
+      const status = head.status || 200;
+      if (status === 204 || status === 205 || status === 304) {
+        return new Response(null, { status, headers: outHeaders });
+      }
+      return new Response(stream, { status, headers: outHeaders });
     } catch (err) {
       return Response.json({ ok: false, error: "upstream_error", detail: String(err?.message || err) }, { status: 502 });
     }
@@ -234,25 +258,32 @@ export class TunnelHub extends DurableObject {
     }
   }
 
-  webSocketClose() {
-    if (this.ctx.getWebSockets("tunnel").length === 0) {
-      for (const [id, entry] of this.pending.entries()) {
-        clearTimeout(entry.timer);
-        const err = new Error("Tunnel disconnected");
-        if (!entry.headSettled) {
-          entry.headSettled = true;
-          entry.rejectHead(err);
-        } else if (!entry.closed && entry.controller) {
+  failPendingForSocket(ws) {
+    for (const [id, entry] of this.pending.entries()) {
+      if (ws && entry.ws !== ws) continue;
+      clearTimeout(entry.timer);
+      const err = new Error("Tunnel disconnected");
+      if (!entry.headSettled) {
+        entry.headSettled = true;
+        entry.rejectHead(err);
+      } else if (!entry.closed) {
+        if (entry.controller) {
           try { entry.controller.error(err); } catch {}
+        } else {
+          entry.errorBeforeStream = err;
         }
-        entry.closed = true;
-        this.pending.delete(id);
       }
+      entry.closed = true;
+      this.pending.delete(id);
     }
   }
 
-  webSocketError() {
-    this.webSocketClose();
+  webSocketClose(ws) {
+    this.failPendingForSocket(ws);
+  }
+
+  webSocketError(ws) {
+    this.failPendingForSocket(ws);
   }
 }
 
