@@ -1060,9 +1060,10 @@
         <div class="sub-bar">
           <div class="sub-seg" id="assetSeg">
             <button class="active" onclick="setAssetSub('media')">本地媒体产物</button>
-            <button onclick="setAssetSub('tools')">本机原生工具 (<span id="toolCntLabel">34</span>)</button>
+            <button onclick="setAssetSub('tools')">本机原生工具 (<span id="toolCntLabel">35</span>)</button>
+            <button onclick="setAssetSub('skills')">本地技能 (<span id="skillCntLabel">0</span>)</button>
           </div>
-          <input class="sub-input" id="assetSearch" placeholder="筛选工具或文件名…" oninput="renderAssets()" />
+          <input class="sub-input" id="assetSearch" placeholder="筛选工具、技能或文件名…" oninput="renderAssets()" />
         </div>
 
         <div class="card-surface">
@@ -1304,6 +1305,11 @@ let logsData = [];
 let checkpointsData = [];
 let toolsData = [];
 let mediaData = [];
+let skillsData = [];
+let skillDirsData = [];
+let skillFilter = "all";
+let selectedSkillId = "";
+let skillContentCache = {};
 let wfData = { progress: null, tasks: [], pendingChoices: [] };
 let dashSelectedTaskId = "";
 let selectedToolIdx = 0;
@@ -2021,7 +2027,7 @@ function switchView(v) {
   } else {
     stopBgLoop();
     if (v === "logs") { loadLogs(); loadCheckpoints(); }
-    if (v === "assets") { loadTools(); loadMedia(); }
+    if (v === "assets") { loadTools(); loadMedia(); loadSkills(); }
   }
 }
 document.getElementById("navTabs").addEventListener("click", (e) => {
@@ -2110,7 +2116,76 @@ function setAssetSub(s) {
   const btns = document.querySelectorAll("#assetSeg button");
   btns[0].classList.toggle("active", s === "media");
   btns[1].classList.toggle("active", s === "tools");
+  if (btns[2]) btns[2].classList.toggle("active", s === "skills");
+  if (s === "skills" && !skillsData.length) loadSkills();
   renderAssets();
+}
+async function loadSkills(showToast) {
+  try {
+    const d = await api("/api/skills");
+    skillsData = d.skills || [];
+    skillDirsData = d.skillDirs || [];
+    const enCnt = typeof d.enabledCount === "number" ? d.enabledCount : skillsData.filter(s => s.enabled !== false).length;
+    const lbl = document.getElementById("skillCntLabel");
+    if (lbl) lbl.textContent = `${enCnt}/${skillsData.length}`;
+    if (showToast) toast(`已刷新技能目录，共发现 ${skillsData.length} 个技能`);
+    if (curView === "assets") renderAssets();
+  } catch (e) { if (showToast) toast(e.message, true); }
+}
+function setSkillFilter(f) {
+  skillFilter = f;
+  renderAssets();
+}
+async function selectSkill(id) {
+  selectedSkillId = id;
+  renderAssets();
+  if (!skillContentCache[id]) {
+    try {
+      const d = await api("/api/skills", "POST", { action: "read", id });
+      skillContentCache[id] = d.text || "";
+      if (selectedSkillId === id && curView === "assets" && assetSub === "skills") renderAssets();
+    } catch (e) {
+      skillContentCache[id] = "读取失败：" + e.message;
+      if (selectedSkillId === id && curView === "assets" && assetSub === "skills") renderAssets();
+    }
+  }
+}
+async function copySkillContent(id) {
+  try {
+    let txt = skillContentCache[id];
+    if (!txt) {
+      const d = await api("/api/skills", "POST", { action: "read", id });
+      txt = d.text || "";
+      skillContentCache[id] = txt;
+    }
+    await navigator.clipboard.writeText(txt);
+    toast("已复制技能全文，可直接粘贴到 Gemini 网页端「Skill」");
+  } catch (e) { toast("复制失败：" + e.message, true); }
+}
+async function toggleSkillEnabled(id, enabled) {
+  try {
+    await api("/api/skills", "POST", { action: "toggle", id, enabled });
+    toast(enabled ? `已启用技能：${id}` : `已停用技能：${id}（Gemini 将不再拉取它）`);
+    await loadSkills();
+  } catch (e) { toast(e.message, true); }
+}
+async function addCustomSkillDir() {
+  const path = prompt("请输入自定义技能目录的绝对路径（例如 D:\\MySkills）：");
+  if (!path || !path.trim()) return;
+  try {
+    await api("/api/skills", "POST", { action: "add_dir", path: path.trim() });
+    skillContentCache = {};
+    toast("已添加技能目录并重新扫描");
+    await loadSkills();
+  } catch (e) { toast(e.message, true); }
+}
+async function removeCustomSkillDir(path) {
+  try {
+    await api("/api/skills", "POST", { action: "remove_dir", path });
+    skillContentCache = {};
+    toast("已移除自定义技能目录");
+    await loadSkills();
+  } catch (e) { toast(e.message, true); }
 }
 async function loadTools() {
   try {
@@ -2223,6 +2298,28 @@ function renderMediaFilterBar() {
   const bar = document.getElementById("mediaFilterBar");
   if (!bar) return;
   bar.style.display = "flex";
+  if (assetSub === "skills") {
+    const enCnt = skillsData.filter(s => s.enabled !== false).length;
+    const biCnt = skillsData.filter(s => s.source === "builtin").length;
+    const prCnt = skillsData.filter(s => s.source === "project").length;
+    const peCnt = skillsData.filter(s => s.source === "personal").length;
+    const cuCnt = skillsData.filter(s => s.source === "custom").length;
+    bar.innerHTML = `
+      <div class="mf-projs">
+        <button class="mf-chip ${skillFilter === "all" ? "active" : ""}" onclick="setSkillFilter('all')"><span>全部技能</span><span class="cnt">${skillsData.length}</span></button>
+        <button class="mf-chip ${skillFilter === "enabled" ? "active" : ""}" onclick="setSkillFilter('enabled')"><span class="dot" style="background:#16A34A"></span><span>已启用</span><span class="cnt">${enCnt}</span></button>
+        <button class="mf-chip ${skillFilter === "builtin" ? "active" : ""}" onclick="setSkillFilter('builtin')"><span>内置模板</span><span class="cnt">${biCnt}</span></button>
+        <button class="mf-chip ${skillFilter === "project" ? "active" : ""}" onclick="setSkillFilter('project')"><span>项目目录</span><span class="cnt">${prCnt}</span></button>
+        <button class="mf-chip ${skillFilter === "personal" ? "active" : ""}" onclick="setSkillFilter('personal')"><span>个人目录</span><span class="cnt">${peCnt}</span></button>
+        ${cuCnt > 0 ? `<button class="mf-chip ${skillFilter === "custom" ? "active" : ""}" onclick="setSkillFilter('custom')"><span>自定义目录</span><span class="cnt">${cuCnt}</span></button>` : ""}
+      </div>
+      <div class="mf-right" style="display:flex;gap:6px">
+        <button class="d-mini-btn" onclick="addCustomSkillDir()">+ 添加技能目录</button>
+        <button class="pill-btn primary" style="height:28px;padding:0 12px;font-size:12px" onclick="skillContentCache={};loadSkills(true)">刷新扫描</button>
+      </div>
+    `;
+    return;
+  }
   if (assetSub === "tools") {
     const enCnt = toolsData.filter(t => t.enabled !== false).length;
     const disCnt = toolsData.length - enCnt;
@@ -2498,6 +2595,74 @@ function renderAssets() {
           : `<button class="pill-btn" style="color:#DC2626;border-color:#FECACA" onclick="singleConfirmTrashToken='${esc(cur.token)}';suppressEnterAnim=true;renderAssets()">移入回收站</button>`) : ""}
       </div>`;
     suppressEnterAnim = false;
+  } else if (assetSub === "skills") {
+    left.classList.remove("select-mode");
+    left.classList.toggle("no-enter-anim", suppressEnterAnim);
+    renderBatchBar();
+    const list = skillsData.filter(s => {
+      if (skillFilter === "enabled" && s.enabled === false) return false;
+      if (skillFilter === "builtin" && s.source !== "builtin") return false;
+      if (skillFilter === "project" && s.source !== "project") return false;
+      if (skillFilter === "personal" && s.source !== "personal") return false;
+      if (skillFilter === "custom" && s.source !== "custom") return false;
+      if (!q) return true;
+      return (s.id || "").toLowerCase().includes(q) || (s.name || "").toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q);
+    });
+    if (!list.length) {
+      left.innerHTML = `<div style="padding:42px 18px;text-align:center;color:var(--ink3);font-size:13px">未找到匹配的本地技能<br/><span style="font-size:11.5px">支持自动扫描 ~/.gemini/skills、~/.agents/skills 与项目 .agents/skills</span></div>`;
+      right.innerHTML = "";
+      return;
+    }
+    if (!list.some(s => s.id === selectedSkillId)) {
+      selectedSkillId = list[0].id;
+      if (!skillContentCache[selectedSkillId]) selectSkill(selectedSkillId);
+    }
+    const srcLabel = s => ({ builtin: "内置", project: "项目", personal: "个人", custom: "自定义", antigravity: "AGY" }[s] || s);
+    left.innerHTML = list.map((s) => `
+      <button class="tool-item ${s.id === selectedSkillId ? "selected" : ""} ${s.enabled === false ? "disabled" : ""}" onclick="selectSkill('${esc(s.id)}')">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <div style="display:flex;align-items:center;gap:7px;min-width:0">
+            <span style="width:7px;height:7px;border-radius:99px;flex-shrink:0;background:${s.enabled === false ? "#CBD5E1" : "#16A34A"}"></span>
+            <span class="mono" style="font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name || s.id)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+            <span class="tool-badge ${s.source === "builtin" ? "" : "off"}">${esc(srcLabel(s.source))}</span>
+            ${s.enabled === false ? '<span class="tool-badge off">已停用</span>' : ""}
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px;padding-left:14px">${esc(s.description || s.id)}</div>
+      </button>`).join("");
+
+    const cur = list.find(s => s.id === selectedSkillId) || list[0];
+    const en = cur.enabled !== false;
+    const bodyText = skillContentCache[cur.id];
+    const dirsHtml = skillDirsData.length ? `
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <span style="font-size:11px;color:var(--ink3);font-weight:700">自定义目录：</span>
+        ${skillDirsData.map(d => `<span class="tool-badge off" style="display:inline-flex;align-items:center;gap:5px"><span class="mono">${esc(d)}</span><button style="color:#DC2626;font-weight:800" onclick="removeCustomSkillDir(${JSON.stringify(d)})">×</button></span>`).join("")}
+      </div>` : "";
+    right.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="mono" style="font-size:17px;font-weight:800;color:var(--accent)">${esc(cur.name || cur.id)}</span>
+          <span class="tool-badge">${esc(srcLabel(cur.source))}</span>
+          <span class="mono" style="font-size:11.5px;color:var(--ink3)">skill://${esc(cur.id)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <label style="display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:${en ? "var(--ink)" : "var(--ink3)"};cursor:pointer" onclick="toggleSkillEnabled('${esc(cur.id)}', ${!en})">
+            <span>${en ? "已启用" : "已停用"}</span>
+            <span class="sw ${en ? "on" : ""}"></span>
+          </label>
+          <button class="pill-btn primary" style="height:30px;padding:0 12px;font-size:12px" onclick="copySkillContent('${esc(cur.id)}')">一键复制技能内容</button>
+        </div>
+      </div>
+      <div style="font-size:12.5px;color:var(--ink2);line-height:1.6;margin-top:8px">${esc(cur.description || "")}</div>
+      ${cur.path ? `<div class="mono" style="font-size:11.5px;color:var(--ink3);margin-top:4px;word-break:break-all">来源：${esc(cur.path)}</div>` : ""}
+      ${dirsHtml}
+      <div style="margin-top:12px;flex:1;min-height:220px;display:flex;flex-direction:column">
+        <div style="font-size:11.5px;font-weight:700;color:var(--ink3);margin-bottom:6px">SKILL.md 正文预览（修改本机文件后点「刷新扫描」或 MCP 调用即时生效）</div>
+        <pre class="test-out mono" style="flex:1;max-height:460px;white-space:pre-wrap;line-height:1.55">${esc(bodyText === undefined ? "正在加载技能内容…" : bodyText)}</pre>
+      </div>`;
   } else {
     left.classList.remove("select-mode");
     left.classList.toggle("no-enter-anim", suppressEnterAnim);

@@ -109,6 +109,7 @@ func (a *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/tools/custom/save", a.handleCustomToolSave)
 	mux.HandleFunc("/api/tools/custom/delete", a.handleCustomToolDelete)
 	mux.HandleFunc("/api/tools/custom/test", a.handleCustomToolTest)
+	mux.HandleFunc("/api/skills", a.handleSkills)
 	mux.HandleFunc("/api/logs", a.handleLogs)
 	mux.HandleFunc("/api/logs/download", a.handleDownloadLogs)
 	mux.HandleFunc("/api/checkpoints", a.handleCheckpoints)

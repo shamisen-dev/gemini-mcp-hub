@@ -25,6 +25,8 @@ type Config struct {
 	AutoApproveWeb       bool     `json:"autoApproveWeb"`
 	UITheme              string   `json:"uiTheme"`
 	DisabledTools        []string `json:"disabledTools,omitempty"`
+	DisabledSkills       []string `json:"disabledSkills,omitempty"`
+	SkillDirs            []string `json:"skillDirs,omitempty"`
 	ReadOnlyMode         bool     `json:"readOnlyMode"`
 	DisableShell         bool     `json:"disableShell"`
 	AllowForegroundInput bool     `json:"allowForegroundInput"`

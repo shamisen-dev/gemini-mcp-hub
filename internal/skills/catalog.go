@@ -3,6 +3,7 @@
 package skills
 
 import (
+	_ "embed"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +15,9 @@ import (
 	"gemini-mcp-hub/internal/security"
 )
 
+//go:embed builtin_skill_prompt.md
+var builtinSkillPrompt string
+
 type Item struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -21,7 +25,10 @@ type Item struct {
 	Description string `json:"description"`
 	Mode        string `json:"mode"`
 	Hint        string `json:"hint,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Enabled     bool   `json:"enabled"`
 	dir         string
+	builtin     bool
 }
 
 func plainDir(p string) bool {
@@ -135,9 +142,49 @@ func adapter(source, folder string) (string, string) {
 
 func Discover(root string, g *security.Guard) []Item {
 	home, _ := os.UserHomeDir()
-	return discover(root, home, g)
+	return discover(root, home, nil, g)
 }
-func discover(root, home string, g *security.Guard) []Item {
+
+// DiscoverWithOptions scans project, personal (~/.gemini/skills, ~/.agents/skills, etc.),
+// Antigravity, plugin, and user-configured custom skill directories, prepending the
+// built-in antigravity-local-agent skill guide and applying disabledSkills filters.
+func DiscoverWithOptions(root string, extraDirs, disabled []string, includeDisabled bool, g *security.Guard) []Item {
+	home, _ := os.UserHomeDir()
+	dis := make(map[string]bool, len(disabled))
+	for _, id := range disabled {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id != "" {
+			dis[id] = true
+		}
+	}
+	var out []Item
+	if strings.TrimSpace(builtinSkillPrompt) != "" {
+		bID := "builtin:antigravity-local-agent"
+		en := !dis[bID]
+		if includeDisabled || en {
+			out = append(out, Item{
+				ID:          bID,
+				Name:        "antigravity-local-agent",
+				Source:      "builtin",
+				Description: "Gemini MCP Hub 官方内置系统技能模板（docs/SKILL-PROMPT.md），可直接读取或一键复制到 Gemini 网页端「Skill」。",
+				Mode:        "guide",
+				Path:        "docs/SKILL-PROMPT.md",
+				Enabled:     en,
+				builtin:     true,
+			})
+		}
+	}
+	for _, it := range discover(root, home, extraDirs, g) {
+		en := !dis[strings.ToLower(it.ID)]
+		it.Enabled = en
+		if includeDisabled || en {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func discover(root, home string, extraDirs []string, g *security.Guard) []Item {
 	out := []Item{}
 	seen := map[string]bool{}
 	add := func(dir, src, folder string) {
@@ -154,7 +201,7 @@ func discover(root, home string, g *security.Guard) []Item {
 		}
 		name, d := metadata(data, folder)
 		mode, hint := adapter(src, folder)
-		out = append(out, Item{ID: id, Name: g.RedactOutput(name), Source: src, Description: g.RedactOutput(d), Mode: mode, Hint: hint, dir: dir})
+		out = append(out, Item{ID: id, Name: g.RedactOutput(name), Source: src, Description: g.RedactOutput(d), Mode: mode, Hint: hint, Path: filepath.Join(dir, "SKILL.md"), Enabled: true, dir: dir})
 		seen[id] = true
 	}
 	scan := func(base, src string) {
@@ -175,7 +222,7 @@ func discover(root, home string, g *security.Guard) []Item {
 		}
 	}
 	if filepath.IsAbs(home) {
-		for _, sub := range []string{".gemini/config/skills", ".gemini/antigravity/skills", ".agents/skills"} {
+		for _, sub := range []string{".gemini/skills", ".gemini/config/skills", ".gemini/antigravity/skills", ".agents/skills"} {
 			scan(filepath.Join(home, sub), "personal")
 		}
 		for _, sub := range []string{".gemini/antigravity/builtin/skills", ".gemini/antigravity-cli/builtin/skills"} {
@@ -191,10 +238,23 @@ func discover(root, home string, g *security.Guard) []Item {
 			}
 		}
 	}
+	for _, rawDir := range extraDirs {
+		d := strings.TrimSpace(rawDir)
+		if d == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(filepath.Clean(d)); err == nil && plainDir(abs) {
+			add(abs, "custom", filepath.Base(abs))
+			scan(abs, "custom")
+		}
+	}
 	return out
 }
 
 func (s Item) References() []string {
+	if s.builtin {
+		return nil
+	}
 	var list []string
 	for _, sub := range []string{"references", "docs"} {
 		base := filepath.Join(s.dir, sub)
@@ -214,6 +274,13 @@ func (s Item) References() []string {
 	return list
 }
 func (s Item) Read(g *security.Guard, file string) (string, error) {
+	if s.builtin {
+		if file != "" && file != "SKILL.md" {
+			return "", errors.New("unknown skill reference")
+		}
+		text := strings.TrimPrefix(strings.ReplaceAll(builtinSkillPrompt, "\r\n", "\n"), "\ufeff")
+		return g.RedactOutput(text), nil
+	}
 	if file == "" {
 		file = "SKILL.md"
 	}

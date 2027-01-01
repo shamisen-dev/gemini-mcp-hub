@@ -25,7 +25,7 @@ func (b *Bundle) registerSkills(s *mcp.Server) {
 
 func (b *Bundle) handleSkills(ctx context.Context, args map[string]any) (*mcp.ToolResult, error) {
 	cfg := b.cfgMgr.Get()
-	all := skills.Discover(cfg.Workspace(ctx), b.guard)
+	all := skills.DiscoverWithOptions(cfg.Workspace(ctx), cfg.SkillDirs, cfg.DisabledSkills, false, b.guard)
 	id := strArg(args, "id", "")
 	query := strArg(args, "query", "")
 	ref := strArg(args, "reference", "")
@@ -86,7 +86,7 @@ func (b *Bundle) skillHints(ctx context.Context, goal string) map[string]any {
 			return nil
 		}
 	}
-	items := skills.Discover(cfg.Workspace(ctx), b.guard)
+	items := skills.DiscoverWithOptions(cfg.Workspace(ctx), cfg.SkillDirs, cfg.DisabledSkills, false, b.guard)
 	out := map[string]any{"available": len(items), "tool": "skill_library"}
 	if strings.TrimSpace(goal) == "" {
 		return out

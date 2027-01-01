@@ -19,11 +19,12 @@ import (
 	"gemini-mcp-hub/internal/config"
 	"gemini-mcp-hub/internal/logger"
 	"gemini-mcp-hub/internal/security"
+	"gemini-mcp-hub/internal/skills"
 )
 
 const (
 	ServerName    = "Gemini MCP Hub"
-	ServerVersion = "2.3.1"
+	ServerVersion = "2.4.0"
 	ProtocolVer   = "2025-03-26"
 )
 
@@ -579,7 +580,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req rpcRequest) (*rpcResponse,
 			Result: map[string]any{
 				"protocolVersion": ProtocolVer,
 				"capabilities": map[string]any{
-					"tools": map[string]any{"listChanged": false},
+					"tools":     map[string]any{"listChanged": false},
+					"resources": map[string]any{"listChanged": false},
 				},
 				"serverInfo": map[string]any{
 					"name":    ServerName,
@@ -597,6 +599,71 @@ func (s *Server) dispatchRPC(ctx context.Context, req rpcRequest) (*rpcResponse,
 			return nil, ""
 		}
 		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, ""
+
+	case "resources/list":
+		cfg := s.cfgMgr.Get()
+		wsDir := cfg.Workspace(s.workspaceContext(ctx))
+		list := skills.DiscoverWithOptions(wsDir, cfg.SkillDirs, cfg.DisabledSkills, false, s.guard)
+		resources := make([]map[string]any, 0, len(list))
+		for _, sk := range list {
+			resources = append(resources, map[string]any{
+				"uri":         "skill://" + sk.ID,
+				"name":        sk.Name,
+				"description": sk.Description,
+				"mimeType":    "text/markdown",
+			})
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": resources},
+		}, ""
+
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || !strings.HasPrefix(params.URI, "skill://") {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "Invalid resource URI (expected skill://<id>)"},
+			}, ""
+		}
+		wantID := strings.TrimPrefix(params.URI, "skill://")
+		cfg := s.cfgMgr.Get()
+		wsDir := cfg.Workspace(s.workspaceContext(ctx))
+		list := skills.DiscoverWithOptions(wsDir, cfg.SkillDirs, cfg.DisabledSkills, false, s.guard)
+		for _, sk := range list {
+			if strings.EqualFold(sk.ID, wantID) {
+				text, err := sk.Read(s.guard, "")
+				if err != nil {
+					return &rpcResponse{
+						JSONRPC: "2.0",
+						ID:      req.ID,
+						Error:   &rpcError{Code: -32603, Message: err.Error()},
+					}, ""
+				}
+				return &rpcResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Result: map[string]any{
+						"contents": []map[string]any{
+							{
+								"uri":      "skill://" + sk.ID,
+								"mimeType": "text/markdown",
+								"text":     text,
+							},
+						},
+					},
+				}, ""
+			}
+		}
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32002, Message: "Skill resource not found: " + wantID},
+		}, ""
 
 	case "tools/list":
 		cfg := s.cfgMgr.Get()

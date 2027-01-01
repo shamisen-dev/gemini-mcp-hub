@@ -41,7 +41,7 @@ func TestCatalogSourcesAndBoundaries(t *testing.T) {
 	put(home, ".agents/skills/personal")
 	put(home, ".unrelated/skills/hidden")
 	g := security.NewGuard(cfg)
-	all := discover(root, home, g)
+	all := discover(root, home, nil, g)
 	if len(all) != 6 {
 		t.Fatalf("want 6 skills, got %d", len(all))
 	}
@@ -60,7 +60,31 @@ func TestCatalogSourcesAndBoundaries(t *testing.T) {
 	if err = cfg.Update(func(c *config.Config) { c.AllowedRoots = []string{root} }); err != nil {
 		t.Fatal(err)
 	}
-	if len(discover(root, home, g)) != 2 {
+	if len(discover(root, home, nil, g)) != 2 {
 		t.Fatal("allowed roots must be respected")
+	}
+	// Verify ~/.gemini/skills, built-in antigravity-local-agent, and disabledSkills
+	put(home, ".gemini/skills/my-custom")
+	if err = cfg.Update(func(c *config.Config) { c.AllowedRoots = []string{root, home} }); err != nil {
+		t.Fatal(err)
+	}
+	withOpts := DiscoverWithOptions(root, nil, nil, true, g)
+	hasBuiltin := false
+	for _, s := range withOpts {
+		if s.ID == "builtin:antigravity-local-agent" {
+			hasBuiltin = true
+			if text, err := s.Read(g, ""); err != nil || len(text) < 50 {
+				t.Fatalf("builtin skill read failed: err=%v len=%d", err, len(text))
+			}
+		}
+	}
+	if !hasBuiltin {
+		t.Fatal("expected builtin:antigravity-local-agent skill")
+	}
+	filtered := DiscoverWithOptions(root, nil, []string{"builtin:antigravity-local-agent"}, false, g)
+	for _, s := range filtered {
+		if s.ID == "builtin:antigravity-local-agent" {
+			t.Fatal("disabled builtin skill should be filtered out")
+		}
 	}
 }

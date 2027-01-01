@@ -6,7 +6,7 @@
 
 <img src="./internal/admin/gemini-chan.png" width="108" height="108" alt="Gemini MCP Hub" />
 
-# Gemini MCP Hub v2.3
+# Gemini MCP Hub v2.4
 
 <p>
   <a href="https://github.com/shamisen-dev/gemini-mcp-hub/releases"><img src="https://img.shields.io/github/v/release/shamisen-dev/gemini-mcp-hub?style=flat-square&color=16a34a" alt="Release" /></a>
@@ -26,7 +26,7 @@
 <p>
   <a href="./docs/SKILL-PROMPT.md">Gemini 技能指令模板</a> ·
   <a href="./cf-worker/worker.js">Cloudflare 永久隧道源码</a> ·
-  <a href="https://github.com/shamisen-dev/gemini-mcp-hub/releases">下载 v2.3 最新版</a>
+  <a href="https://github.com/shamisen-dev/gemini-mcp-hub/releases">下载 v2.4 最新版</a>
 </p>
 
 </div>
@@ -61,7 +61,7 @@
 - **Gemini 网页悬浮胶囊项目工作区（`chrome-extension/`）**：在 `gemini.google.com` 左侧自然悬浮，像 IDE 一样按本地项目文件夹归类历史对话；点 `+` 直接开启「任务」模式并自动归档；切换项目自动联动本地工作目录并可选**写入锁定**，防止 AI 误改其他项目文件。
 - **Antigravity 同款实时进度与交互选择卡 + 极速模式**：内置 `update_progress`（右下角实时可折叠任务进度清单）与 `ask_user_choice`（可点击多选/单选决策卡片），支持 **极速（Turbo）/ 平衡 / 确认** 三档执行节奏与可选自动确认网页弹窗。
 - **按项目分类的媒体产物画廊**：自动按已绑定项目归类图片/视频/音频，支持**批量多选删除（区分仅移出画廊 / 安全移入 Windows 回收站）**、一键清理失效文件、原生前置资源管理器高亮定位文件、全屏滚轮缩放灯箱、一键复制图片与双图滑动对比。
-- **原生工具开关 & 自定义本机 MCP 工具**：34 个内置原生工具均可按需一键启用/停用；更可直接可视化创建 **PowerShell 脚本 / Windows CMD / 本机 HTTP 接口** 自定义 MCP 工具，支持参数 Schema 定义与在线试运行，保存即对 Gemini 生效。
+- **原生工具开关、本地技能中心 & 自定义 MCP 工具**：35 个内置原生工具均可按需一键启用/停用；自动扫描 `~/.gemini/skills`、`~/.agents/skills`、项目 `.agents/skills` 及自定义目录中的 `SKILL.md`，内置 `docs/SKILL-PROMPT.md` 模板并通过 `skill_library` 工具与 MCP `resources/list` / `resources/read` 暴露给 Gemini，控制台支持预览、启停开关、刷新与一键复制；更可直接可视化创建 **PowerShell / CMD / HTTP** 自定义 MCP 工具。
 - **零打扰后台 Computer Use & WebSocket 高清监视器（`/live`）**：内核级隐藏桌面 `WinSta0\GeminiSandbox` + 无头/沙盒隔离浏览器，绝不抢占前台键鼠；`/live` 支持 WebSocket 高清推流、触屏点击/滑动接管、多标签停靠与置顶画中画。
 
 ---
